@@ -81,37 +81,13 @@ The fork is based on upstream `master` at commit `7cac4f25d` (version 2.0.8).
 
 - **Watched ✓ badges** on Continue Watching cards, on the hero and on the detail
   page.
-- **New setting: "Keep what you just watched".** What you just watched on this TV
-  stays in Continue Watching, in order, even when it is finished, and even for
-  movies.
-- **New setting: "When opening a watched episode".** You can choose:
-  - **Ask** (default)
-  - **Always play next episode**
-  - **Continue where I left off**
-  - **Resume the selected episode**
-  - **Always start from the beginning**
-- **With "Ask", a prompt appears** when you open an episode, from Continue
-  Watching or from the episode list, if that episode is already watched, or if
-  you have watched later ones. It offers:
-  - **The next episode.**
-  - **The first unwatched episode after it.** For example, you pick E6 and have
-    watched E7, E8 and E10: you are offered E7, E9 and E11.
-  - **Continue where you left off:** the episode after the furthest one you
-    watched.
-  - **Resume the selected episode, or watch it from the beginning.** "From the
-    beginning" is offered only when resuming would start past 90% of the
-    runtime.
+- **Continue Watching matches the official app more closely.** Items older than
+  60 days drop off, and a movie you have since watched on Trakt leaves the row.
 
-  Each option names its episode, and Resume also shows the time it resumes
-  from, for example `Resume: S3E6 · 19:02`.
-
-  Trakt history counts as watched. Which option is highlighted depends on the
-  episode you picked:
-  - **Watched, with a saved position under 90%:** Resume.
-  - **Watched otherwise:** the next episode.
-  - **Unwatched:** that episode.
-- **"Watch next" (Trakt up-next) can be turned off** without losing what you
-  just watched.
+> The "When opening a watched episode" prompt and the "Keep what you just
+> watched" setting are parked on the
+> [`episode-choice`](../../tree/episode-choice) branch. They are not in the
+> main build, because they got in the way of the Next episode (up next) card.
 
 ### Translations
 

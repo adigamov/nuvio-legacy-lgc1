@@ -3010,23 +3010,9 @@ static void *fioCatalogo(void *u) {
 // isso duas vezes em BSS. Os dois so rodam sob contTrava, um de cada vez.
 static ProgRegistro contRegs[PROG_MAX];
 
-// Titulos que entraram pela regra "acabou de ver" (terminados, mantidos): os
-// filtros de "a seguir"/"ja visto" abaixo nao os tiram. Refeito a cada montagem.
-static char recentesIds[64][48];
-static int nRecentes;
-static void recenteMarcar(const char *contentId) {
-  if (nRecentes < 64) snprintf(recentesIds[nRecentes++], sizeof recentesIds[0], "%s", contentId);
-}
-static int ehRecente(const char *imdb) {
-  int i; size_t L = idbase_len(imdb);
-  for (i = 0; i < nRecentes; i++)
-    if (strlen(recentesIds[i]) == L && !strncmp(recentesIds[i], imdb, L)) return 1;
-  return 0;
-}
 static int continuarLocal(CatItem *saida, int max) {
   ProgRegistro *regs = contRegs;
   int k, i, n = 0;
-  nRecentes = 0;
   // Janela de 60 dias do app oficial ANTES de ocupar vagas: pausados velhos
   // tomavam as 40 vagas e o "a seguir" recente (que nunca desloca pausado)
   // ficava sem lugar.
@@ -3040,15 +3026,7 @@ static int continuarLocal(CatItem *saida, int max) {
     if (r->durSeg < 60.0) continue;
     if (r->lastWatchedMs > 0 && r->lastWatchedMs < corte) continue;
     p = r->posSeg / r->durSeg;
-    // "MANTER O QUE VOCE ACABOU DE VER" (dono, 29/11): o filme ou episodio
-    // TERMINADO fica, na ordem — so o que foi visto NESTA TV (tocou >= 0; o
-    // que veio da conta/historico importado e -1, senao a migracao do Trakt
-    // traria milhares) e nos ultimos 30 dias.
-    { int fim = p * 100.0 >= ajustes_cw_concluido();
-      int recente = fim && ajustes_cw_recentes() && r->tocou >= 0 && r->lastWatchedMs > 0 &&
-                    r->lastWatchedMs >= (long long)time(NULL) * 1000LL - 30LL * 24 * 3600 * 1000;
-      if (!prog_inicio_continuar(r, ajustes_cw_minimo()) || (fim && !recente)) continue;
-      if (recente) recenteMarcar(r->contentId); }
+    if (!prog_inicio_continuar(r, ajustes_cw_minimo()) || p * 100.0 >= ajustes_cw_concluido()) continue;
     // Uma serie com varios episodios gravados entra UMA vez, no mais recente.
     for (j = 0; j < n; j++) {
       size_t L = idbase_len(saida[j].imdb);   // "kitsu:41370" inteiro, nao "kitsu"
@@ -3660,7 +3638,7 @@ static int montarContinuar(CatItem *saida, int max) {
     for (i = 0; i < nJ; i++) {
       const CatItem *c = juntos[i].item;
       if (juntos[i].ms > 0 && juntos[i].ms < corte) { velhos++; continue; }
-      if (strcmp(c->tipo, "series") && !ehRecente(c->imdb) && trakt_filme_visto_ms(c->imdb) > juntos[i].ms) { vistos++; continue; }
+      if (strcmp(c->tipo, "series") && trakt_filme_visto_ms(c->imdb) > juntos[i].ms) { vistos++; continue; }
       juntos[w++] = juntos[i];
     }
     nJ = w;
@@ -3702,11 +3680,11 @@ static int montarContinuar(CatItem *saida, int max) {
     for (i = 0; i < nJ; i++) {
       const CatItem *c = juntos[i].item;
       CwoItem x;
-      x.aSeguir = !emAndamento(c->progresso) && !ehRecente(c->imdb);   // terminado mantido: ordem por instante
+      x.aSeguir = !emAndamento(c->progresso);
       // "PROXIMO EPISODIO NO CONTINUAR" desligado (#203): sai todo item que e o
       // PROXIMO — o "a seguir" e o episodio terminado que o card trocaria pelo
       // seguinte (continuar_desenhar). Fica so o que esta em andamento.
-      if (!ajustes_cw_proximo() && !ehRecente(c->imdb) &&
+      if (!ajustes_cw_proximo() &&
           (x.aSeguir || (!strcmp(c->tipo, "series") && c->temporada >= 0 && c->episodio > 0 &&
                          c->progresso >= ajustes_cw_concluido()))) {
         proxFora++;

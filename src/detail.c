@@ -325,7 +325,6 @@ static int  amigosDoTitulo(AmigosTitulo *t) {
 // "Rafa terminou a série". 0/0 = nao se sabe ainda: a frase nunca e afirmada.
 static void ultimoEpisodio(int *t, int *e);
 static int  pedReproduzir = 0, pedMarcar = 0, pedFontes = 0;
-static int  pedCard = 0, pedCardT = 0, pedCardE = 0;   // OK curto num card de episodio
 // O EPISODIO TRAVADO COM O PEDIDO DE FONTES (#513). A folha rouba o foco do
 // teclado: uma seta na folha nao chega a detail_evento, mas o menu do
 // episodio e as animacoes podem mover `foco` — e a escolha na folha lia
@@ -3297,12 +3296,7 @@ static void detail_evento_(const SDL_Event *e) {
           // folha fechar — a escolha tem de tocar ESTE episodio (#513).
           // Sem CatEp (foco alem da lista) nao ha episodio para travar.
           pedFontesT = ep->temporada; pedFontesE = ep->episodio;
-        } else {
-          pedReproduzir = 1;
-          // O card DESTE episodio: o roteador pode perguntar (ja visto, ou
-          // atras do progresso — ver cwpergunta.h).
-          if (ep) { pedCardT = ep->temporada; pedCardE = ep->episodio; pedCard = 1; }
-        }
+        } else pedReproduzir = 1;
     }
     return;
   }
@@ -8261,12 +8255,6 @@ static void ultimoEpisodio(int *t, int *e) {
 
 int detail_indice(void) { return idx; }
 int detail_pediu_reproduzir(void) { int v = pedReproduzir; pedReproduzir = 0; return v; }
-int detail_pediu_do_card(int *t, int *e) {
-  int v = pedCard;
-  pedCard = 0;
-  if (v) { if (t) *t = pedCardT; if (e) *e = pedCardE; }
-  return v;
-}
 // Pedido de reproducao vindo de FORA da tela (OK no card de "Continuar
 // assistindo", issue #93): o quadro seguinte cai no mesmo ramo de
 // detail_pediu_reproduzir do app.c, com a pagina ja aberta por baixo.

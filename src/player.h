@@ -229,9 +229,6 @@ void player_segundo_plano(int oculto);
 // Foco da janela (perdido = 0): sem foco com o video andando, a legenda sobe
 // acima da faixa de baixo, onde paineis do sistema a cobriam.
 void player_foco_janela(int tem);
-// Retomar o episodio (t, e) de `imdb` em `seg` segundos na proxima abertura
-// dele, mesmo terminado (pergunta do Continuar assistindo, cwpergunta.h).
-void player_retomar_em(const char *imdb, int t, int e, double seg);
 
 // --- MINI-PLAYER (PiP) DE CANAL ---------------------------------------------
 // Sair de um canal para a home nao mata a transmissao: o destino do plano de

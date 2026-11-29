@@ -1092,16 +1092,6 @@ void player_do_inicio(void) {
 }
 int player_sem_retomada(void) { return semRetomada; }
 static void atrasoDoTitulo(int t, int e);   // dono do atraso da legenda (mais abaixo)
-// RETOMAR UM EPISODIO JA TERMINADO (pergunta do Continuar, cwpergunta.h): o
-// ponto salvo passa de "concluido" e a retomada normal o ignoraria (comecaria
-// do zero). Pedido de uma vez, casado com titulo + episodio.
-static char retPedidoId[48];
-static int retPedidoT, retPedidoE;
-static double retPedidoSeg = -1.0;
-void player_retomar_em(const char *imdb, int t, int e, double seg) {
-  snprintf(retPedidoId, sizeof retPedidoId, "%s", imdb ? imdb : "");
-  retPedidoT = t; retPedidoE = e; retPedidoSeg = seg;
-}
 void player_definir_episodio(int t, int e) {
   if (t >= 0 && e > 0) { epPedidoT = t; epPedidoE = e; }
   atualizarTipoItem();
@@ -1115,13 +1105,6 @@ void player_definir_episodio(int t, int e) {
   // O ATRASO E DO EPISODIO (dono, 29/11, opcao B): a chave e refeita com o
   // episodio de verdade — no player_abrir ele ainda nao era conhecido.
   if (c && !strcmp(c->tipo, "series") && t >= 0 && e > 0) atrasoDoTitulo(t, e);
-  if (retPedidoSeg >= 0.0 && c && retPedidoT == t && retPedidoE == e &&
-      !strncmp(c->imdb, retPedidoId, strlen(retPedidoId)) && retPedidoId[0]) {
-    retomarFonteSeg = retPedidoSeg;
-    printf("[player] retomar o episodio terminado T%dE%d em %.0fs (pedido do Continuar)\n", t, e, retPedidoSeg);
-    fflush(stdout);
-    retPedidoSeg = -1.0;
-  }
   // Capture exact identity while the pair still belongs to the provisional
   // list. A later final list may renumber this same episode and remove the old
   // pair; TVDB is the bridge that remains valid across that replacement.

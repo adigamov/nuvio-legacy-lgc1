@@ -725,13 +725,6 @@ typedef enum {
   // Hero logo and information size (0 Normal, 1 Grande, 2 Muito grande). LOCAL, append-only.
   AJ_HERO_TAMANHO,
   AJ_HERO_PASTA_DETALHES, // Device-local folder hero details, append-only; on by default.
-  // Continuar assistindo: o que a pessoa acabou de ver (filme ou episodio
-  // terminado NESTA TV) fica na fileira, na ordem. Por perfil, local, append-only; ligado.
-  AJ_CW_RECENTES,
-  // Episodio ja visto ou atras do progresso: perguntar (0), sempre o proximo (1),
-  // continuar de onde parou (2), retomar o escolhido (3), sempre do comeco (4).
-  // Por perfil, local, append-only; padrao Perguntar.
-  AJ_EP_ESCOLHA,
   AJ_N
 } OpcaoId;
 _Static_assert(DEBRID_RD == 0 && DEBRID_TB == 1 && DEBRID_PM == 2 && DEBRID_AD == 3,
@@ -1075,8 +1068,6 @@ static const int   LINK_PRAZO_H[] = { 1, 2, 3, 6, 12, 24, 48, 72, 168 };
 // episodio direto no player, ou abre a pagina do titulo como sempre fez.
 // Local, como cwFonteLocal — o app oficial nao tem esta escolha.
 static const char *V_CW_OK[]     = { "Retomar", "Abrir página" };
-static const char *V_EP_ESCOLHA[] = { "Perguntar", "Sempre o próximo episódio", "Continuar de onde parei",
-                                     "Retomar o episódio escolhido", "Sempre do começo" };
 // `discoverLocation`, validado contra estes tres.
 static const char *V_DESCOBRIR[] = { "Mostrar na Busca", "Na barra lateral", "Desligado" };
 // `homeImdbRatingsVisibility` — normalizeHomeImdbRatingsVisibility so aceita
@@ -1872,8 +1863,6 @@ static const Opcao OPCOES[AJ_N] = {
   ESC("Suavizar degradês", V_DEGRADES, 3),
   ESC("Tamanho do destaque", V_HERO_TAMANHO, 3),       // local: heroSizeLocal
   ESC("Mostrar detalhes da pasta no destaque", V_LIGA, 2),
-  ESC("Manter o que você acabou de ver", V_LIGA, 2),   // por perfil: cwRecentesLocal
-  ESC("Ao abrir um episódio já visto", V_EP_ESCOLHA, 5),   // por perfil: epEscolhaLocal
 };
 
 // Nome de cada opcao no arquivo. O formato era POSICIONAL — uma linha por
@@ -2207,8 +2196,6 @@ static const char *CHAVE[] = {
   "suavizarDegradesLocal",
   "heroSizeLocal",
   "heroFolderDetailsLocal",
-  "cwRecentesLocal",
-  "epEscolhaLocal",
 };
 // QUATRO VETORES PARALELOS indexados pelo mesmo enum AJ_*: OPCOES, CHAVE,
 // valor e as secoes. OPCOES ja e declarado [AJ_N], e `valor` aceita inicializacao
@@ -2976,8 +2963,6 @@ int ajustes_fonte_precarregar(void) {
 #endif
 }
 int ajustes_cw_proximo(void) { return lig(AJ_CW_PROXIMO); }
-int ajustes_cw_recentes(void) { return lig(AJ_CW_RECENTES); }
-int ajustes_ep_escolha(void) { return valor[AJ_EP_ESCOLHA] < 0 || valor[AJ_EP_ESCOLHA] > 4 ? 0 : valor[AJ_EP_ESCOLHA]; }
 int ajustes_busca_nuvio(void) { int v = valor[AJ_BUSCA_NUVIO]; return v < 0 || v > 2 ? 0 : v; }
 int ajustes_busca_origem(void) { return lig(AJ_BUSCA_ORIGEM); }
 int ajustes_fonte_escopo(void)      { int v = valor[AJ_FONTE_ESCOPO]; return v < 0 || v > 2 ? 0 : v; }
@@ -6009,8 +5994,6 @@ static int somenteDesteAparelho(int op) {
     case AJ_FIL_ORDEM:
     case AJ_CW_FONTE:
     case AJ_CW_PROXIMO:
-    case AJ_CW_RECENTES:
-    case AJ_EP_ESCOLHA:
     case AJ_BORDA_FOCO:
     case AJ_FONTE_UI:
     case AJ_FONTE_MANUAL:
@@ -7443,7 +7426,7 @@ static int inativa(int op) {
     // ser a vitrine.
     case AJ_DESCANSO_ESTILO: return valor[AJ_ESMAECER] == 0;
     case AJ_DESCANSO_FONTE:  return valor[AJ_ESMAECER] == 0 || ajustes_descanso_estilo() != 0;
-    case AJ_CW_OK: case AJ_CW_FONTE: case AJ_CW_PROXIMO: case AJ_CW_RECENTES:
+    case AJ_CW_OK: case AJ_CW_FONTE: case AJ_CW_PROXIMO:
     case AJ_CW_ESTILO: case AJ_CW_THUMB: case AJ_CW_FURTHEST:
     case AJ_CW_NAO_EXIBIDOS: case AJ_CW_ORDEM: case AJ_CW_CONCLUIDO: case AJ_CW_MINIMO: case AJ_CW_RETIDO_TAMBEM:
       return !ajustes_cw_ligado();
@@ -7672,7 +7655,7 @@ static const char *ajudaOpcaoBase(int op) {
     if (op == AJ_DTS_AC3) return "Não disponível nesta TV. Só a LG converte o DTS dentro do app.";
     if (op == AJ_CACHE_SEEK) return "Não disponível nesta TV. O player da LG e da Samsung não deixa o app guardar o vídeo em disco.";
     if (op == AJ_DESCOBRIR) return "A tela Descobrir do app web ainda não existe nesta TV. A escolha fica guardada na conta.";
-    if ((op >= AJ_CW_OK && op <= AJ_CW_ORDEM) || op == AJ_CW_PROXIMO || op == AJ_CW_RECENTES || op == AJ_CW_CONCLUIDO || op == AJ_CW_MINIMO || op == AJ_CW_RETIDO_TAMBEM)
+    if ((op >= AJ_CW_OK && op <= AJ_CW_ORDEM) || op == AJ_CW_PROXIMO || op == AJ_CW_CONCLUIDO || op == AJ_CW_MINIMO || op == AJ_CW_RETIDO_TAMBEM)
       return op == AJ_CW_BLUR_PROX && ajustes_cw_ligado()
         ? "Ative Miniatura do episódio para desfocar a imagem do próximo episódio."
         : "Ative Continuar assistindo para ajustar os cards de retomada.";
@@ -7891,8 +7874,6 @@ static const char *ajudaOpcaoBase(int op) {
     case AJ_CW_THUMB: return "Usa a imagem do próprio episódio no card, em vez da arte da série.";
     case AJ_CW_BLUR_PROX: case AJ_DET_BLUR_NAO_VISTOS: return "Oculta detalhes da miniatura para evitar spoilers de episódios ainda não assistidos.";
     case AJ_CW_FURTHEST: return "Escolhe o próximo episódio a partir do mais avançado marcado como assistido.";
-    case AJ_CW_RECENTES: return "Ligado, o que você acabou de ver nesta TV fica na fileira, na ordem, mesmo terminado. No episódio terminado, abrir o card pergunta se quer o próximo ou voltar de onde parou.";
-    case AJ_EP_ESCOLHA: return "O que fazer ao abrir um episódio que você já viu, ou um anterior aos que você já viu: perguntar, tocar o próximo, continuar de onde parou, retomar o escolhido ou começar do início.";
     case AJ_CW_PROXIMO: return "Ligado, a fileira mostra também o próximo episódio das séries que você acompanha. Desligado, mostra só o que você deixou pela metade.";
     case AJ_CW_NAO_EXIBIDOS: return "A retomada mostra o próximo episódio antes de ir ao ar.";
     case AJ_CW_ORDEM: return "Como a retomada se ordena: pelo mais recente, no estilo dos streamings, ou com os episódios futuros num bloco separado.";
@@ -8240,10 +8221,8 @@ static const char *efeitoOpcao(int op) {
       return "Vale só nesta TV: não altera a Home dos seus outros aparelhos.";
     case AJ_CW_OK:
       return "Vale só nesta TV: não altera a Home dos seus outros aparelhos.";
-    case AJ_CW_PROXIMO: case AJ_CW_RECENTES:
+    case AJ_CW_PROXIMO:
       return "Vale para este perfil. Ao mudar, a fileira é remontada na hora.";
-    case AJ_EP_ESCOLHA:
-      return "Vale para este perfil.";
     case AJ_CW_FONTE:
       // SEM VINCULO, "Simkl" e uma fileira vazia. Dizer isso aqui, na linha
       // onde a escolha e feita, e o que impede a Home de so perder a fileira
@@ -9679,7 +9658,7 @@ static int definirValorDireto(int op, int novo) {
   if (op == AJ_ICONE_APP) iconeapp_aplicar_plataforma();
   if (op == AJ_CW_FONTE || op == AJ_SALVOS_DEST || op == AJ_SOCIAL) desc_repetir();
   // A fonte decide so esta fileira: refaz-la, alem do ciclo completo (#244).
-  if (op == AJ_CW_FONTE || op == AJ_CW_PROXIMO || op == AJ_CW_RECENTES) desc_refazer_continuar();
+  if (op == AJ_CW_FONTE || op == AJ_CW_PROXIMO) desc_refazer_continuar();
   if (op == AJ_CW_ORDEM || op == AJ_CW_NAO_EXIBIDOS || op == AJ_CW_CONCLUIDO || op == AJ_CW_MINIMO || op == AJ_CW_RETIDO_TAMBEM)
     desc_refazer_continuar();
   if (op == AJ_TEX_MB) tex_definir_orcamento_mb(ajustes_tex_mb());

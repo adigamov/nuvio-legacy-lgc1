@@ -55,9 +55,6 @@ int  detail_arte_titulo(const CatItem *titulo, char *saida, size_t tam, int *pos
 // Temporada e episodio em foco (1 = ha episodio; 0 = titulo sem episodios).
 int  detail_ep_foco(int *temporada, int *episodio);
 int  detail_pediu_reproduzir(void);   // consome o pedido
-// O pedido de reproducao nasceu do OK curto num CARD de episodio: 1 e (t, e)
-// do card. Consome. Ler junto com detail_pediu_reproduzir.
-int  detail_pediu_do_card(int *temporada, int *episodio);
 void detail_pedir_reproduzir(void);   // arma o pedido (OK no card de retomada)
 
 // Indice do titulo que a tela pediu para ABRIR no lugar do atual, ou -1.
