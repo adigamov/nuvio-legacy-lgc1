@@ -3010,6 +3010,12 @@ static void *fioCatalogo(void *u) {
 // isso duas vezes em BSS. Os dois so rodam sob contTrava, um de cada vez.
 static ProgRegistro contRegs[PROG_MAX];
 
+// TEMPORADA IMPOSSIVEL (LG C1, 29/11): a conta trazia Overgeared como
+// "S50743E4" (o id do anime no addon gravado no lugar da temporada, por
+// outro app). O registro ganhava o card, nao havia proximo depois dele e a
+// serie sumia do Continuar assistindo. Temporada por ano (2024) ainda passa.
+#define CW_TEMPORADA_MAX 3000
+static int temporadaImpossivel(int t) { return t > CW_TEMPORADA_MAX; }
 static int continuarLocal(CatItem *saida, int max) {
   ProgRegistro *regs = contRegs;
   int k, i, n = 0;
@@ -3023,7 +3029,7 @@ static int continuarLocal(CatItem *saida, int max) {
     CatItem *d;
     double p;
     int j, repetido = 0;
-    if (r->durSeg < 60.0) continue;
+    if (r->durSeg < 60.0 || temporadaImpossivel(r->temporada)) continue;
     if (r->lastWatchedMs > 0 && r->lastWatchedMs < corte) continue;
     p = r->posSeg / r->durSeg;
     if (!prog_inicio_continuar(r, ajustes_cw_minimo()) || p * 100.0 >= ajustes_cw_concluido()) continue;
@@ -3314,7 +3320,8 @@ static int filtrarRemoto(CatItem *v, int n, int (*aSeguir)(const char *),
       const ProgRegistro *r = NULL;
       int j;
       for (j = 0; j < k && !r; j++)
-        if (contRegs[j].episodio > 0 && strlen(contRegs[j].contentId) == L &&
+        if (contRegs[j].episodio > 0 && !temporadaImpossivel(contRegs[j].temporada) &&
+            strlen(contRegs[j].contentId) == L &&
             !strncmp(contRegs[j].contentId, v[i].imdb, L)) r = &contRegs[j];
       if (r && r->durSeg > 1.0 && r->lastWatchedMs > v[i].retomadoMs &&
           !(r->temporada == v[i].temporada && r->episodio == v[i].episodio) &&
@@ -3638,6 +3645,10 @@ static int montarContinuar(CatItem *saida, int max) {
     for (i = 0; i < nJ; i++) {
       const CatItem *c = juntos[i].item;
       if (juntos[i].ms > 0 && juntos[i].ms < corte) { velhos++; continue; }
+      if (temporadaImpossivel(c->temporada)) {
+        printf("[desc] continuar assistindo: %s com temporada impossivel; fora\n", c->imdb);
+        continue;
+      }
       if (strcmp(c->tipo, "series") && trakt_filme_visto_ms(c->imdb) > juntos[i].ms) { vistos++; continue; }
       juntos[w++] = juntos[i];
     }

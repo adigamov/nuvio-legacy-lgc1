@@ -595,7 +595,8 @@ int contalib_sementes_de(const ContaVisto *v, int n, ContaSemente *saida, int ma
   // obra foi vista", nao onde a pessoa parou. O content_type nao entra: linha
   // com temporada e episodio e episodio, venha rotulada como vier.
   for (i = 0; i < n; i++)
-    if (v[i].id[0] && v[i].temporada > 0 && v[i].episodio > 0)
+    // Temporada impossivel (id de anime no lugar dela, de outro app): fora.
+    if (v[i].id[0] && v[i].temporada > 0 && v[i].temporada <= 3000 && v[i].episodio > 0)
       ep[nEp++] = v[i];
   qsort(ep, (size_t)nEp, sizeof *ep, porSerieEpisodio);
   for (i = 0; i < nEp; ) {
