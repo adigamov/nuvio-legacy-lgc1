@@ -1374,8 +1374,9 @@ long stream_pontos(const Stream *s) { return s ? pontos(s) : 0; }
 
 // LG, AUTO-PLAY: MP4 PRIMEIRO NA MESMA FAIXA DE RESOLUCAO (pedido do dono,
 // 2.0.3, C9). Com auto-play ligado, HDR em "Preferir" e Dolby Vision ligado, o
-// MP4 vem antes de MKV e outros DA MESMA faixa (degrauRes) — ate de DV em MKV:
-// MP4 DV > MP4 HDR > MP4 SDR > o resto pela regra de sempre. Na LG o MP4 abre
+// MP4 vem antes de MKV e outros DA MESMA faixa (degrauRes) — ate de DV em MKV.
+// Only an MP4 with Dolby Vision this TV plays is promoted; MP4 HDR/SDR keep
+// the usual ranking (a better MKV in the band still wins). Na LG o MP4 abre
 // direto no player da TV, com o DV dela; o MKV DV depende do nosso demux.
 //   * nunca desce de resolucao: so reordena dentro da faixa, e o MP4 sobe so
 //     ate logo acima da melhor nao-MP4 da faixa (um 4K MKV que ganhava de toda
@@ -1417,7 +1418,11 @@ static int mp4PrimeiroNasFontes(const Stream *fontes, const char *alvo, const in
     int g = grp ? grp[q] : 0, d = degrauRes(s), c = classeMp4(s), acima = 0;
     long mq = multasDeAlvo(s, alvo), teto = 0, novo;
     int temNao = 0, hdrNaoMp4 = 0;
-    if (!c || (excl && excl[q]) || g < 0) continue;
+    // Only a Dolby Vision MP4 that this TV plays (class 3) is promoted. webOS
+    // plays DV natively from MP4 and drops to HDR10 from MKV, so the container
+    // matters only when the MP4 carries DV. Without a DV MP4 in the band the
+    // usual quality ranking stands and no MP4 jumps ahead of a better MKV.
+    if (c != 3 || (excl && excl[q]) || g < 0) continue;
     for (r = 0; r < total; r++) {
       const Stream *o = &fontes[idx ? idx[r] : ORD(r)];
       int co;
@@ -2437,7 +2442,7 @@ static int preparoGrupoSemPerda(int i, int forte, void *u) {
   const Stream *s = &p->fontes[i], *melhor = &p->fontes[p->melhor];
   if (!forte && !ajustes_fonte_primeira() && ajustes_fonte_prioridade() != 2 && s->altura == melhor->altura &&
       notaComparavel(s) + STREAM_MEMORIA_MARGEM < notaComparavel(melhor)) return 0;
-  return !(p->lg && s->altura == melhor->altura && stream_e_mp4(melhor) && !stream_e_mp4(s));
+  return !(p->lg && s->altura == melhor->altura && classeMp4(melhor) == 3 && !stream_e_mp4(s));
 }
 void stream_preparo_definir_episodio(StreamPreparo *p, int t, int e) {
   if (p) { p->debrid.temporada = t; p->debrid.episodio = e; }
@@ -3264,7 +3269,7 @@ int stream_grupo_sem_perda(int i, int forte) {
   a = automaticoCom(1);
   if (a < 0 || a == i) return 1;
   if (lgMp4Primeiro() && lista[i].altura == lista[a].altura &&
-      stream_e_mp4(&lista[a]) && !stream_e_mp4(&lista[i])) return 0;
+      classeMp4(&lista[a]) == 3 && !stream_e_mp4(&lista[i])) return 0;
   // O mesmo bingeGroup vem primeiro (dono, 16/10): a regra de evidencia nao o
   // tira; a do MP4 da LG (compatibilidade) sim.
   if (forte) return 1;

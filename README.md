@@ -1,3 +1,162 @@
+# Nuvio Legacy LGC1
+
+> **This is a fork.** It is a fork of
+> [iqui27/nuvio-native-legacy](https://github.com/iqui27/nuvio-native-legacy)
+> (Nuvio Native Legacy), which is itself an unofficial, independent client for
+> Nuvio. This fork is not affiliated with NuvioMedia or with the upstream author.
+> All credit for Nuvio Native Legacy goes to its author; this repository only adds
+> the changes listed below. It is licensed under **GPL-3.0**, the same as upstream
+> (see [LICENSE](LICENSE)).
+
+This fork was tuned on and for an **LG C1 (webOS 6)**. It probably works on other
+LG webOS TVs that upstream supports, but the LG C1 is the only TV it has been
+tested on. Upstream's Samsung and Android builds share the same C code, but this
+fork has not tested or released them.
+
+The fork is based on upstream `master` at commit `7cac4f25d` (version 2.0.8).
+
+---
+
+## What this fork changes
+
+### Audio: DTS conversion and choosing a track
+
+- **DTS → Dolby Digital Plus 5.1 conversion that actually works** on files with
+  several audio tracks. The converter tries E-AC-3 (DD+) 5.1 first. If that fails
+  it tries AC-3 5.1, then the TV's own decoder, then stereo, and as a last resort
+  another source.
+- **Smarter audio track priority.** It prefers Atmos / DD+ first, then DD 5.1,
+  then DTS, then stereo, in your preferred language or the title's original
+  language. When a track has no language tag, the fork infers it.
+- **Switches source to find the right audio.** If a source has no playable track
+  in your language, it tries the next source. It keeps going until it finds the
+  best playable one, and keeps your position across switches.
+- **Conversion is never switched off automatically after a crash.** Instead the
+  app remembers which source crashed and clears that memory when the app goes to
+  the background.
+- **On-screen audio notices.** For example: "DTS → Dolby Digital Plus 5.1", or
+  "No audio in your language here: trying the next source". The success notice
+  appears only after playback has really started. You can also see a history of
+  audio notices.
+
+### Playback and seeking
+
+- **Seeking no longer drops the connection** on debrid or HTTP sources that
+  rate-limit requests (HTTP 429). The app reads more politely and reuses data it
+  has already fetched when you seek. A network retry also stays on the same
+  audio stage.
+- **The buffering ring now goes away** while DTS is being converted. It is driven
+  by the converter's real status.
+- **New Info button in the player.** It opens a panel with statistics for the
+  video, audio, conversion, subtitles and source: codec, bitrate, how far ahead
+  the buffer is, converter CPU use, and so on.
+- **Pause when the TV switches away.** Playback pauses when you change input or
+  the app is hidden, and resumes on its own when you come back.
+- **When something else takes focus** (a system overlay, for example), subtitles
+  move up for at most 30 seconds so they are not covered, then return to normal.
+
+### Subtitles
+
+- **Rendering fixes.** Second lines and some lines were sometimes missing. Text
+  measuring and the line-break budget were fixed.
+- **Image subtitles keep working during conversion.** PGS and ASS subtitles use
+  the overlay while DTS is being converted, and SRT goes through the converted
+  stream.
+- **Subtitle sync** also uses PGS (image-based) subtitles as a timing reference.
+- **Addon subtitles retry** when a download fails, and you get a notice. Before,
+  you could pick an addon subtitle and nothing would appear.
+- **Subtitle delay per episode**, instead of one delay for the whole series.
+
+### Ratings
+
+- **Ratings from all providers** (IMDb, Rotten Tomatoes, Metacritic, etc.) are
+  shown on the hero banner, on the Continue Watching row and on its posters.
+- **The detail page wraps ratings onto a second line** and shrinks them to fit,
+  instead of replacing them with a shorter line.
+- **Ratings no longer change after the page loads.** This was a timing bug with
+  the MDBList key. Ratings are cached so the Continue Watching row does not keep
+  calling the API.
+
+### Continue Watching and episodes
+
+- **Watched ✓ badges** on Continue Watching cards, on the hero and on the detail
+  page.
+- **New setting: "Keep what you just watched".** What you just watched on this TV
+  stays in Continue Watching, in order, even when it is finished, and even for
+  movies.
+- **New setting: "When opening a watched episode".** You can choose:
+  - **Ask** (default)
+  - **Always play next episode**
+  - **Continue where I left off**
+  - **Resume the selected episode**
+  - **Always start from the beginning**
+- **With "Ask", a prompt appears** when you open an episode, from Continue
+  Watching or from the episode list, if that episode is already watched, or if
+  you have watched later ones. It offers:
+  - **The next episode.**
+  - **The first unwatched episode after it.** For example, you pick E6 and have
+    watched E7, E8 and E10: you are offered E7, E9 and E11.
+  - **Continue where you left off:** the episode after the furthest one you
+    watched.
+  - **Resume the selected episode, or watch it from the beginning.** "From the
+    beginning" is offered only when resuming would start past 90% of the
+    runtime.
+
+  Trakt history counts as watched. Which option is highlighted depends on the
+  episode you picked:
+  - **Watched, with a saved position under 90%:** Resume.
+  - **Watched otherwise:** the next episode.
+  - **Unwatched:** that episode.
+- **"Watch next" (Trakt up-next) can be turned off** without losing what you
+  just watched.
+
+### Translations
+
+Every new string in this fork is translated into all 29 languages the app ships.
+
+---
+
+## Download and install (LG webOS)
+
+Releases are on this fork's [Releases page](../../releases). Install the `.ipk`
+the same way as upstream: with Developer Mode and `ares-install`, or with
+webOS Dev Manager.
+
+> **Important: the released `.ipk` has no API keys built in.** Upstream bakes the
+> following keys into the binary at build time, from `local.properties`:
+>
+> - Nuvio account (Supabase)
+> - Trakt
+> - Simkl
+> - TMDB
+> - Seekr
+>
+> This fork does not publish anyone's keys. In the released package, every
+> feature that needs those keys does not work: signing in to a Nuvio account,
+> Trakt and Simkl sync, and TMDB metadata.
+>
+> For a fully working build, build it yourself with your own `local.properties`.
+> See [Building](#building) in the upstream README below. The
+> LG build is `tools/arm.sh --ipk --build`.
+
+---
+
+## Credits and license
+
+- Original project: [Nuvio Native Legacy](https://github.com/iqui27/nuvio-native-legacy),
+  by its upstream author. Nuvio itself belongs to NuvioMedia.
+- This fork is distributed under the **GNU General Public License v3.0**, like
+  upstream. The source for every released binary is in this repository.
+- DTS conversion uses FFmpeg components under the LGPL. The notice ships inside
+  the package, as it does upstream.
+
+---
+
+# Upstream README
+
+Below is the original README of Nuvio Native Legacy, unchanged. Download links in
+it point to the **upstream** project.
+
 **Android TV and Mobile in one APK:** Automatic selects TV on Android TV / Google TV and Mobile on phones and tablets. In Settings > Appearance, **Interface mode** can override it with TV or Mobile. Mobile enables phone layouts, direct touch scrolling, portrait browsing, and the native keyboard; full-screen playback uses landscape. The choice is saved only on this device, and switching keeps the same app, account, and data. See [Android interface modes](docs/android/INTERFACE-MODES.md) for details.
 
 <picture>

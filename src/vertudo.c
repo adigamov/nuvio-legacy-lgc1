@@ -969,7 +969,8 @@ static void montar(int n) {
       CatItem first;
       int channel = n > 0 && viewItem(0, &first) &&
         (!strcmp(first.tipo, "tv") || !strcmp(first.tipo, "channel") ||
-         !strcmp(first.tipo, "channels") || !strcmp(first.tipo, "live") || !strcmp(first.tipo, "iptv"));
+         !strcmp(first.tipo, "channels") || !strcmp(first.tipo, "live") || !strcmp(first.tipo, "iptv") ||
+         !strcmp(first.tipo, "sport") || !strcmp(first.tipo, "sports"));
       float h = channel ? VT_CARD_W * 9.0f / 16.0f : VT_CARD_H;
       for (i = 0; i < n; i++)
         cel(i, (i % cols) * (VT_CARD_W + VT_GAP_X), (i / cols) * (h + VT_GRADE_GAP_Y),

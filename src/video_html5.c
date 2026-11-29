@@ -1193,3 +1193,14 @@ int  video_seek_desistiu(void) { return 0; }
 const char *video_cabecalhos(void) { return ""; }
 
 #endif // defined(__EMSCRIPTEN__) && defined(NV_VIDAA)
+
+#if defined(__EMSCRIPTEN__) && defined(NV_VIDAA)
+/* AUDIO NO IDIOMA: a cadeia do DTS e o plano pelo MKV sao do LG (video.c). */
+int  video_audio_sem_idioma(void) { return 0; }
+int  video_audio_em_tratamento(void) { return 0; }
+int  video_aviso_audio_consumir(char *dst, int tam, int *final) { (void)dst; (void)tam; (void)final; return 0; }
+int  video_info_texto(char *dst, size_t cap) { if (dst && cap) dst[0] = 0; return 0; }
+void video_audio_sem_idioma_limpar(void) {}
+void video_ciclo_primeiro_plano(int sim) { (void)sim; }
+void video_audio_aceitar_qualquer(int sim) { (void)sim; }
+#endif

@@ -398,7 +398,8 @@ static void montarSugestoes(void) {
     const CatFileira *cf = cat_fileira(r);
     int achou = 0, i;
     if (!cf || !cf->titulo[0] || !strcmp(cf->tipo, "channel") || !strcmp(cf->tipo, "tv") ||
-        !strcmp(cf->tipo, "channels") || !strcmp(cf->tipo, "live") || !strcmp(cf->tipo, "iptv")) continue;
+        !strcmp(cf->tipo, "channels") || !strcmp(cf->tipo, "live") || !strcmp(cf->tipo, "iptv") ||
+        !strcmp(cf->tipo, "sport") || !strcmp(cf->tipo, "sports")) continue;
     for (i = 0; i < cf->n && achou < BU_MAX_POR_FIL; i++) {
       const CatItem *ci = cat_item(cf->ini + i);
       if (!ci || !ci->titulo[0] || (!ci->poster[0] && !ci->backdrop[0])) continue;

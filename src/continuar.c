@@ -12,6 +12,9 @@
 #include "simkl.h"
 #include "cwordem.h"
 #include "descoberta.h"
+#include "extras.h"
+#include "notasui.h"
+#include "gfx.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -112,10 +115,24 @@ void continuar_desenhar(const CatItem *ci, GfxRect r, float raio) {
     else if (h && m) snprintf(selo, sizeof selo, i18n("%dh %dmin Restantes"), h, m);
     else if (h) snprintf(selo, sizeof selo, i18n("%dh Restantes"), h);
     else snprintf(selo, sizeof selo, i18n("%dmin Restantes"), m);
+    // REASSISTINDO (dono, 29/11): titulo ja assistido (o mesmo historico do
+    // selo do cartaz e do "Desmarcar como assistido") ganha o ✓ no selo.
+    if (cat_visto(ci)) {
+      char com[64];
+      snprintf(com, sizeof com, "\xe2\x9c\x93 %s", selo);
+      snprintf(selo, sizeof selo, "%s", com);
+    }
     float bw = badge_largura(selo);
     if (bw <= largura)
       badge_desenhar(r.x + r.w - pad - bw, r.y + pad, selo,
-                     BADGE_NEUTRO, 1.0f);
+                     cat_visto(ci) ? BADGE_REALCE : BADGE_NEUTRO, 1.0f);
+  } else if (cat_visto(ci)) {
+    // Sem selo de tempo: o ✓ sozinho no mesmo canto.
+    const char *v = i18n("Assistido");
+    char t[48];
+    snprintf(t, sizeof t, "\xe2\x9c\x93 %s", v);
+    float bw = badge_largura(t);
+    if (bw <= largura) badge_desenhar(r.x + r.w - pad - bw, r.y + pad, t, BADGE_REALCE, 1.0f);
   }
 
   // O selo do IMDb, no CANTO INFERIOR DIREITO (issue #87): o card ja tinha a
@@ -124,8 +141,55 @@ void continuar_desenhar(const CatItem *ci, GfxRect r, float raio) {
   // aba Salvos (rec_selo_imdb), pela base da linha do titulo e com o mesmo
   // `pad` lateral do badge de "restam". A largura dele e medida ANTES do
   // texto e sai da pista das linhas, que encurtam em vez de passar por baixo.
+  //
+  // NOTAS DE TODAS AS FONTES NO CARTAO (dono): as mesmas da linha do titulo,
+  // numa faixa compacta no canto superior esquerdo (o direito e do "restam").
+  // Vem do resumo por titulo (extras_resumo_*, fila: os cartoes visiveis pedem
+  // e chegam um depois do outro). Sem nota alem do IMDb, fica o selo de sempre.
+  int cwNotas = 0;
+  if (ajustes_notas_home() && ci->imdb[0]) {
+    // Ate 2x por segundo por cartao (revisao 29/11): o resumo inteiro (~1,5 KB,
+    // sob a trava do extras.c) era copiado a cada quadro em cada cartao.
+    static struct { char id[24]; Uint32 em; int cru[EX_NFONTES]; } memo[32];
+    static int memoProx;
+    int cru[EX_NFONTES], f, m, achou = -1;
+    Uint32 agoraM = SDL_GetTicks();
+    for (m = 0; m < 32; m++) if (!strcmp(memo[m].id, ci->imdb)) { achou = m; break; }
+    if (achou >= 0 && agoraM - memo[achou].em < 500u) memcpy(cru, memo[achou].cru, sizeof cru);
+    else {
+      ExResumo rs;
+      memset(cru, 0, sizeof cru);
+      extras_resumo_pedir(ci->imdb, !strcmp(ci->tipo, "series"), 0);
+      if (extras_resumo_obter(ci->imdb, &rs))
+        for (f = 0; f < EX_NFONTES; f++) cru[f] = rs.cru[f];
+      if (achou < 0) { achou = memoProx; memoProx = (memoProx + 1) % 32; }
+      snprintf(memo[achou].id, sizeof memo[achou].id, "%s", ci->imdb);
+      memo[achou].em = agoraM; memcpy(memo[achou].cru, cru, sizeof cru);
+    }
+    if (!cru[EX_IMDB] && ajustes_mdblist_fonte(EX_IMDB) && ci->nota > 0) cru[EX_IMDB] = ci->nota;
+    for (f = 0; f < EX_NFONTES; f++)
+      if (cru[f] > 0 && f != EX_IMDB && ajustes_nota_titulo(f)) cwNotas = 1;
+    if (cwNotas) {
+      float s = 0.7f * esc, disp;
+      NotasPlano np;
+      int escalar = !gfx_transformado();
+      if (s > 1.0f) s = 1.0f;
+      if (s < 0.5f) s = 0.5f;
+      if (!escalar) s = 1.0f;
+      disp = (ci->restanteMin > 0 || ci->progresso == 0 || cat_visto(ci) ? largura * 0.55f : largura) / s - 20.0f;
+      notasui_planejar(&np, cru, disp, 0.0f, NULL);
+      if (np.n > 0) {
+        float w = notasui_plano_largura(&np, 24.0f), h = 34.0f;
+        float x0 = r.x + pad, y0 = r.y + pad;
+        if (escalar) gfx_transformar(x0, y0, s, 0, 0);
+        gfx_cor((GfxRect){ x0, y0, w + 20.0f, h }, 0.5f, 0.02f, 0.02f, 0.03f, 0.62f);
+        notasui_desenhar_linha(&np, x0 + 10.0f, y0 + h * 0.5f, 1.0f);
+        if (escalar) gfx_sem_transformar();
+      } else cwNotas = 0;
+    }
+  }
   float seloLarg = 0.0f;
-  if (ci->nota > 0 && ajustes_notas_home())
+  if (!cwNotas && ci->nota > 0 && ajustes_notas_home())
     seloLarg = badge_imdb_largura(ci->nota);
   // Quando o selo existe as linhas de texto perdem seloLarg + uma folga de
   // 16*esc — e o preco ja sai na largura, porque rec_selo_imdb ancora pela

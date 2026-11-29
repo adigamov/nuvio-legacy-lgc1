@@ -1165,12 +1165,16 @@ static int quebrar(const LegendaCue *c, const VideoLegendaEstilo *e, TxtEstilo e
     ajustes_leg2_fonte_principal() && legfontes_caminho(0) ? TXT_FAMILIA_IMPORTADA1 : (TxtFamilia)e->familia;
   int enf = (c->negrito || e->negrito ? TXT_ENF_NEGRITO : 0) | (c->italico ? TXT_ENF_ITALICO : 0);
   int n = 0;
+  (void)r; (void)g; (void)b;
+  txt_isento(1);
   snprintf(texto, sizeof texto, "%s", c->texto);
   for (linha = strtok_r(texto, "\n", &salva); linha && n < max; linha = strtok_r(NULL, "\n", &salva)) {
     char atual[768] = "", tent[768], *pal, *sp;
     for (pal = strtok_r(linha, " ", &sp); pal; pal = strtok_r(NULL, " ", &sp)) {
       snprintf(tent, sizeof tent, "%s%s%s", atual, atual[0] ? " " : "", pal);
-      if (atual[0] && txt_linha_corta_enfase(est, tent, r, g, b, 255, 1e9f, fam, enf).w > maxW) {
+      // Mede sem rasterizar (ver montarBloco em player.c): o orcamento do
+      // quadro ficava para os prefixos e a 2a linha voltava vazia.
+      if (atual[0] && (float)txt_largura_enfase(est, tent, fam, enf) > maxW) {
         if (n >= max) break;
         visualLinha(fam, est, atual);
         out[n].cor = txt_linha_corta_enfase(est, atual, r, g, b, 255, maxW, fam, enf);
@@ -1186,6 +1190,7 @@ static int quebrar(const LegendaCue *c, const VideoLegendaEstilo *e, TxtEstilo e
       n++;
     }
   }
+  txt_isento(0);
   return n;
 }
 

@@ -88,11 +88,13 @@ int extras_fonte_percentual(int fonte) {
          fonte != EX_MAL && fonte != EX_EBERT;
 }
 
+static void exrRefazerSemChave(void);
 void extras_definir_chave(const char *chave) {
   if (!chave || !*chave) return;
   snprintf(mdbChave, sizeof mdbChave, "%s", chave);
   printf("[extras] mdblist: chave da conta\n");
   fflush(stdout);
+  exrRefazerSemChave();
 }
 
 int extras_mdblist_tem_chave(void) { return mdbChave[0] != 0; }
@@ -2487,16 +2489,38 @@ void extras_shot_relacionados_ids(const char *const *titulo, const char *const *
 //   3. MDBList so para as fontes que a linha do titulo mostra
 //      (ajustes_nota_titulo), um POST por fonte, como extras.c faz.
 // Cada passo publica ao terminar; quem desenha mostra o que ja chegou.
-#define EXR_CACHE 16
-typedef struct { char id[24]; int serie; ExResumo r; } ExrVaga;
+//
+// FILA, nao "o ultimo vence" (destaque e cartazes do Continuar): o destaque, o
+// menu do cartaz e cada cartao do Continuar pedem ao mesmo tempo, e cada
+// pedido novo cancelava o anterior — o cartao nunca chegava a ter nota. Agora
+// e uma pilha: o pedido MAIS NOVO e atendido primeiro (o que esta em foco), os
+// outros depois, e nenhum corta o que ja esta sendo baixado.
+#define EXR_CACHE 64
+#define EXR_FILA  32
+// semMdb: o resumo ficou pronto SEM o MDBList (a chave da conta ainda nao
+// tinha chegado — o destaque pede no arranque, antes dela). Quando a chave
+// chega, esses voltam a ser pedidos (exrRefazerSemChave). Era por isso que o
+// destaque mostrava so IMDb e Trakt (dono, 29/11).
+typedef struct { char id[24]; int serie, semMdb; ExResumo r; } ExrVaga;
 static ExrVaga exrCache[EXR_CACHE];
 static int exrProx;
-static char exrPedido[24];
-static int exrSerie, exrSinopse, exrFio;
-static unsigned long exrGer, exrFeita;
+typedef struct { char id[24]; int serie, sinopse; } ExrPedido;
+static ExrPedido exrFila[EXR_FILA];
+static int exrNFila, exrFio;
+static unsigned long exrZerou;   // sobe no reinicio do perfil: corta o que estava em curso
 static NvPerfilSessao exrSessao;
 static pthread_mutex_t exrTrava = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t exrCv = PTHREAD_COND_INITIALIZER;
+static void exrRefazerSemChave(void) {
+  int i, n = 0;
+  pthread_mutex_lock(&exrTrava);
+  for (i = 0; i < EXR_CACHE; i++)
+    if (exrCache[i].id[0] && exrCache[i].semMdb && exrCache[i].r.pronto) {
+      exrCache[i].r.pronto = 0; exrCache[i].r.carregando = 0; exrCache[i].semMdb = 0; n++;
+    }
+  pthread_mutex_unlock(&exrTrava);
+  if (n) { printf("[extras] chave do mdblist chegou: %d resumo(s) pedidos de novo\n", n); fflush(stdout); }
+}
 
 static void exrId(const char *imdb, char *dst, size_t cap) {
   const char *dp;
@@ -2528,13 +2552,15 @@ static void *lacoResumo(void *ignorado) {
     const char *cabPub[3];
     char *corpo;
     int serie, querSinopse, cortado = 0;
+    unsigned long geracao;
     NvPerfilSessao sessao;
     pthread_mutex_lock(&exrTrava);
-    while (exrFeita == exrGer) pthread_cond_wait(&exrCv, &exrTrava);
-    exrFeita = exrGer;
-    snprintf(id, sizeof id, "%s", exrPedido);
-    serie = exrSerie; querSinopse = exrSinopse;
+    while (!exrNFila) pthread_cond_wait(&exrCv, &exrTrava);
+    exrNFila--;
+    snprintf(id, sizeof id, "%s", exrFila[exrNFila].id);
+    serie = exrFila[exrNFila].serie; querSinopse = exrFila[exrNFila].sinopse;
     sessao = exrSessao;
+    geracao = exrZerou;
     pthread_mutex_unlock(&exrTrava);
     if (!id[0] || !nv_perfil_sessao_atual(sessao)) continue;
 
@@ -2567,7 +2593,9 @@ static void *lacoResumo(void *ignorado) {
 
     // 2. TMDB, so pela sinopse no idioma da interface.
     snprintf(chaveTmdb, sizeof chaveTmdb, "%s", desc_chave_tmdb());
-    if (querSinopse && chaveTmdb[0]) {
+    // Tambem pela NOTA do TMDB (a fonte TMDB ligada na linha do titulo): vem no
+    // mesmo /find, e cobre o titulo em que o MDBList nao tem TMDB.
+    if ((querSinopse || ajustes_nota_titulo(EX_TMDB)) && chaveTmdb[0]) {
       snprintf(url, sizeof url,
                "https://api.themoviedb.org/3/find/%s?api_key=%s&external_source=imdb_id&language=%s",
                id, chaveTmdb, desc_tmdb_idioma());
@@ -2581,7 +2609,7 @@ static void *lacoResumo(void *ignorado) {
           numaLinha(sin);
           pthread_mutex_lock(&exrTrava);
           if (nv_perfil_sessao_atual(sessao)) { ExrVaga *g = exrVaga(id, 1);
-            if (sin[0]) snprintf(g->r.sinopse, sizeof g->r.sinopse, "%s", sin);
+            if (sin[0] && querSinopse) snprintf(g->r.sinopse, sizeof g->r.sinopse, "%s", sin);
             if (!g->r.cru[EX_TMDB] && nota > 0.0) g->r.cru[EX_TMDB] = emDecimos(nota * 10.0); }
           pthread_mutex_unlock(&exrTrava);
         }
@@ -2591,6 +2619,7 @@ static void *lacoResumo(void *ignorado) {
     if (!nv_perfil_sessao_atual(sessao)) continue;
 
     // 3. MDBList, so o que a linha do titulo mostra.
+    int semMdb = !mdbChave[0] && ajustes_mdblist_ligado();
     if (mdbChave[0] && ajustes_mdblist_ligado()) {
       int status = 0, comNota = 0;
       snprintf(url, sizeof url, "https://api.mdblist.com/imdb/%s/%s?apikey=%s",
@@ -2610,7 +2639,7 @@ static void *lacoResumo(void *ignorado) {
             if (f < 0 || !ajustes_nota_titulo(f) || !ajustes_mdblist_fonte(f)) continue;
             pthread_mutex_lock(&exrTrava);
             { ExrVaga *g = exrVaga(id, 0);
-              if (exrGer != exrFeita || !nv_perfil_sessao_atual(sessao)) { cortado = 1; pthread_mutex_unlock(&exrTrava); break; }
+              if (exrZerou != geracao || !nv_perfil_sessao_atual(sessao)) { cortado = 1; pthread_mutex_unlock(&exrTrava); break; }
               if (g && g->r.cru[f] > 0 && f == EX_TRAKT) { pthread_mutex_unlock(&exrTrava); continue; } }
             pthread_mutex_unlock(&exrTrava);
             if (cortado) break;
@@ -2644,6 +2673,15 @@ static void *lacoResumo(void *ignorado) {
     pthread_mutex_lock(&exrTrava);
     if (nv_perfil_sessao_atual(sessao)) {
       ExrVaga *g = exrVaga(id, 1); g->r.pronto = !cortado; g->r.carregando = 0;
+      g->semMdb = semMdb;
+      if (!semMdb && !cortado) {
+        // As fontes que vieram, para comparar com o cartaz (dono, 29/11).
+        char lst[160] = ""; int f; size_t o = 0;
+        for (f = 0; f < EX_NFONTES && o + 16 < sizeof lst; f++)
+          if (g->r.cru[f] > 0) o += (size_t)snprintf(lst + o, sizeof lst - o, " %s=%d", nf_nome(f), g->r.cru[f]);
+        printf("[extras] resumo %s:%s\n", id, lst[0] ? lst : " (nenhuma nota)");
+        fflush(stdout);
+      }
     }
     pthread_mutex_unlock(&exrTrava);
   }
@@ -2660,22 +2698,23 @@ void extras_resumo_pedir(const char *imdb, int serie, int semSinopse) {
     v = exrVaga(id, 1);
     v->serie = serie;
     v->r.carregando = 1; }
-  snprintf(exrPedido, sizeof exrPedido, "%s", id);
-  exrSerie = serie; exrSinopse = semSinopse;
+  // Fila cheia: o pedido MAIS VELHO sai (fundo da pilha) e deixa de estar
+  // "carregando" — volta a ser pedido quando quem o quer desenhar de novo.
+  if (exrNFila == EXR_FILA) {
+    ExrVaga *velha = exrVaga(exrFila[0].id, 0);
+    if (velha && !velha->r.pronto) velha->r.carregando = 0;
+    memmove(exrFila, exrFila + 1, sizeof exrFila[0] * (EXR_FILA - 1));
+    exrNFila--;
+  }
+  snprintf(exrFila[exrNFila].id, sizeof exrFila[exrNFila].id, "%s", id);
+  exrFila[exrNFila].serie = serie; exrFila[exrNFila].sinopse = semSinopse;
+  exrNFila++;
   exrSessao = nv_perfil_sessao_ler();
-  exrGer++;
   if (!exrFio) {
     pthread_t t;
     if (pthread_create(&t, NULL, lacoResumo, NULL) == 0) { pthread_detach(t); exrFio = 1; }
-    else { ExrVaga *v = exrVaga(id, 0); if (v) v->r.carregando = 0; }
+    else { ExrVaga *v = exrVaga(id, 0); if (v) v->r.carregando = 0; exrNFila = 0; }
   }
-  // Pedido anterior ainda sem resposta deixa de estar "carregando": o fio so
-  // atende o ultimo, e o anterior volta a ser pedido quando o menu reabrir.
-  { int i;
-    for (i = 0; i < EXR_CACHE; i++)
-      if (exrCache[i].id[0] && strcmp(exrCache[i].id, id) && exrCache[i].r.carregando &&
-          !exrCache[i].r.pronto)
-        exrCache[i].r.carregando = 0; }
   pthread_cond_signal(&exrCv);
   pthread_mutex_unlock(&exrTrava);
 }
@@ -2742,9 +2781,8 @@ void extras_abrir_sessao(void) {
   pthread_mutex_lock(&exrTrava);
   memset(exrCache, 0, sizeof exrCache);
   exrProx = 0;
-  exrPedido[0] = 0;
+  exrNFila = 0;
   exrSessao = nv_perfil_sessao_ler();
-  exrGer++;
-  exrFeita = exrGer;
+  exrZerou++;
   pthread_mutex_unlock(&exrTrava);
 }

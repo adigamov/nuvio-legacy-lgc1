@@ -2049,7 +2049,7 @@ int addons_identidade_recebida(const char *base, unsigned versao, uint64_t sessa
 static int tipoVivo(const char *t) {
   return !strcasecmp(t, "tv") || !strcasecmp(t, "channel") ||
          !strcasecmp(t, "channels") || !strcasecmp(t, "live") ||
-         !strcasecmp(t, "iptv");
+         !strcasecmp(t, "iptv") || !strcasecmp(t, "sport") || !strcasecmp(t, "sports");
 }
 static int manifestoSoVivo(const char *corpo, const AddCatCanal *canal, int nCanal) {
   char tipos[ADD_PREF_MAX][ADD_PREF_TAM];
@@ -2131,7 +2131,8 @@ static void capacidadesDoManifesto(int i, const char *corpo) {
         snprintf(addon[i].tipoCatalogo, sizeof addon[i].tipoCatalogo, "%s", c.tipo);
       if (c.id[0] && (!strcasecmp(c.tipo, "channel") || !strcasecmp(c.tipo, "tv") ||
                       !strcasecmp(c.tipo, "channels") || !strcasecmp(c.tipo, "live") ||
-                      !strcasecmp(c.tipo, "iptv")))
+                      !strcasecmp(c.tipo, "iptv") || !strcasecmp(c.tipo, "sport") ||
+                      !strcasecmp(c.tipo, "sports")))
         addon[i].canal[addon[i].nCanal++] = c;
       p = js_prox(f);
     }
@@ -3748,7 +3749,7 @@ int addons_motivo_vazio(char *dst, unsigned n) {
   const Resumo *r = &resumo;
   int canal = !strcmp(alvoTipo, "tv") || !strcmp(alvoTipo, "channel") ||
               !strcmp(alvoTipo, "channels") || !strcmp(alvoTipo, "live") ||
-              !strcmp(alvoTipo, "iptv");
+              !strcmp(alvoTipo, "iptv") || !strcmp(alvoTipo, "sport") || !strcmp(alvoTipo, "sports");
   if (!dst || !n || !r->valido) return 0;
   PlugResumo plugins;
   plugins_resumo(alvoId, alvoTipo, &plugins);

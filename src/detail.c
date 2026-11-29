@@ -105,6 +105,10 @@ static int detalheRetrato(void) {
   return 0;
 #endif
 }
+// Notas na linha propria (abaixo da de meta): alvo do quadro e o valor que o
+// layout usa, deslizando 0..1. Ver "SEGUNDA LINHA".
+static float notas2Alvo, notas2Vis;
+#define NV_DETW2_NOTAS2_GAP 12.0f
 static float larguraTextoHero(void) {
   return detalheRetrato() ? fminf(NV_DETW2_TEXTO_W, NV_TELA_W - 192.0f) : NV_DETW2_TEXTO_W;
 }
@@ -321,6 +325,7 @@ static int  amigosDoTitulo(AmigosTitulo *t) {
 // "Rafa terminou a série". 0/0 = nao se sabe ainda: a frase nunca e afirmada.
 static void ultimoEpisodio(int *t, int *e);
 static int  pedReproduzir = 0, pedMarcar = 0, pedFontes = 0;
+static int  pedCard = 0, pedCardT = 0, pedCardE = 0;   // OK curto num card de episodio
 // O EPISODIO TRAVADO COM O PEDIDO DE FONTES (#513). A folha rouba o foco do
 // teclado: uma seta na folha nao chega a detail_evento, mas o menu do
 // episodio e as animacoes podem mover `foco` — e a escolha na folha lia
@@ -3292,7 +3297,12 @@ static void detail_evento_(const SDL_Event *e) {
           // folha fechar — a escolha tem de tocar ESTE episodio (#513).
           // Sem CatEp (foco alem da lista) nao ha episodio para travar.
           pedFontesT = ep->temporada; pedFontesE = ep->episodio;
-        } else pedReproduzir = 1;
+        } else {
+          pedReproduzir = 1;
+          // O card DESTE episodio: o roteador pode perguntar (ja visto, ou
+          // atras do progresso — ver cwpergunta.h).
+          if (ep) { pedCardT = ep->temporada; pedCardE = ep->episodio; pedCard = 1; }
+        }
     }
     return;
   }
@@ -4769,7 +4779,22 @@ static void heroWeb(float a, float desloc) {
   // UMA LINHA DE META SO (dono, 12/10/2026): a de baixo (selo de
   // classificacao/status, pais, direcao) saiu e a duracao do filme subiu para
   // a linha dos generos. O bloco inteiro desce o que ela ocupava.
-  float yMeta1 = ANC(NV_DETW2_BASE) - NV_DETW2_M1_H;
+  // Linha propria das notas (ver "SEGUNDA LINHA" no desenho): o bloco sobe o
+  // tamanho dela, deslizando, no quadro em que se descobre que nao cabem.
+  { static int idxNotas2 = -1;
+    static Uint32 tickNotas2;
+    Uint32 agoraN2 = SDL_GetTicks();
+    float dtN2 = tickNotas2 ? (float)(Uint32)(agoraN2 - tickNotas2) : 0.0f;
+    if (dtN2 > 100.0f) dtN2 = 100.0f;
+    tickNotas2 = agoraN2;
+    if (idxNotas2 != idx) { idxNotas2 = idx; notas2Vis = notas2Alvo = 0.0f; }
+    if (anim_politica_reduzida) notas2Vis = notas2Alvo;
+    else {
+      notas2Vis += (notas2Alvo - notas2Vis) * (1.0f - expf(-dtN2 / 140.0f));
+      if (fabsf(notas2Alvo - notas2Vis) < 0.01f) notas2Vis = notas2Alvo;
+    } }
+  float yMeta1 = ANC(NV_DETW2_BASE) - NV_DETW2_M1_H -
+                 notas2Vis * (NV_DETW2_M1_H + NV_DETW2_NOTAS2_GAP);
   float ySin   = yMeta1 - NV_DETW2_GAP_SIN - hSin;
   AmigosTitulo amg;
   int temAmg = amigosDoTitulo(&amg);
@@ -5252,17 +5277,53 @@ static void heroWeb(float a, float desloc) {
       txt_desenhar_alpha(ld, x, yc - ld.h * 0.5f, a);
       x += ld.w; algo = 1;
     }
+    // ✓ ASSISTIDO na linha de meta (dono, 29/11: o icone do botao passava
+    // despercebido). O mesmo historico do selo do cartaz e do menu.
+    { const CatItem *cv = cat_item(idx);
+      if (cv && (!strcmp(cv->tipo, "movie") || !strcmp(cv->tipo, "series")) && cat_visto(cv)) {
+        char vt[48];
+        snprintf(vt, sizeof vt, "\xe2\x9c\x93 %s", i18n("Assistido"));
+        if (algo) { desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a);
+                    x += NV_DETW2_SEP * 2 + NV_DETW2_PONTO_D; }
+        x += badge_desenhar(x, yc - BADGE_H * 0.5f, vt, BADGE_REALCE, a);
+        algo = 1;
+      }
+    }
     // NOTAS DA LINHA: as fontes que a pessoa escolheu em Ajustes > Notas no
     // titulo, cada uma com a marca e a escala do proprio site (IMDb 7,8;
     // Rotten Tomatoes 87%; Metacritic num quadrado colorido). De fabrica sao as
     // mesmas de sempre: IMDb, Rotten Tomatoes, Trakt. Quando a linha nao cabe
     // saem primeiro as menos importantes (notasfontes.c) — nunca estoura.
-    { NotasPlano plano;
+    //
+    // SEGUNDA LINHA quando nao cabem todas: se alguma fonte escolhida ficaria
+    // de fora na sobra da linha de meta, TODAS as notas descem para uma linha
+    // propria logo abaixo (o bloco de cima sobe para dar o lugar — ver
+    // notas2Vis no layout) e, se nem ali cabem, a linha inteira encolhe ate
+    // caber, em vez de perder fonte.
+    { NotasPlano plano, todas;
       float pontoW = NV_DETW2_SEP * 2 + NV_DETW2_PONTO_D;
-      notasui_planejar(&plano, notasDados()->cru,
+      const NotasSecao *nd = notasDados();
+      notasui_planejar(&plano, nd->cru,
                        NV_DETW2_X + larguraTextoHero() - x - 205,
                        algo ? pontoW : 0.0f, NULL);
-      if (plano.n > 0) {
+      notasui_planejar(&todas, nd->cru, 1e6f, 0.0f, NULL);
+      notas2Alvo = todas.n > plano.n ? 1.0f : 0.0f;
+      if (notas2Alvo > 0.0f) {
+        // Um pouco menores que a linha de meta (dono, 29/11: "cabem todas").
+        float w = notasui_plano_largura(&todas, 24.0f), disp = larguraTextoHero();
+        float s = 0.82f;
+        if (w > 0.0f && w * s > disp) s = disp / w;
+        float yc2 = yMeta1 + NV_DETW2_M1_H + NV_DETW2_NOTAS2_GAP + NV_DETW2_M1_H * 0.5f;
+        if (s < 0.45f) s = 0.45f;
+        if (s < 1.0f && !gfx_transformado()) {
+          gfx_transformar(NV_DETW2_X, yc2, s, 0, 0);
+          notasui_desenhar_linha(&todas, NV_DETW2_X, yc2, a * notas2Vis);
+          gfx_sem_transformar();
+        } else {
+          if (s < 1.0f) notasui_planejar(&todas, nd->cru, disp, 0.0f, NULL);
+          notasui_desenhar_linha(&todas, NV_DETW2_X, yc2, a * notas2Vis);
+        }
+      } else if (plano.n > 0) {
         if (algo) { desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a);
                     x += pontoW; }
         x = notasui_desenhar_linha(&plano, x, yc, a);
@@ -8200,6 +8261,12 @@ static void ultimoEpisodio(int *t, int *e) {
 
 int detail_indice(void) { return idx; }
 int detail_pediu_reproduzir(void) { int v = pedReproduzir; pedReproduzir = 0; return v; }
+int detail_pediu_do_card(int *t, int *e) {
+  int v = pedCard;
+  pedCard = 0;
+  if (v) { if (t) *t = pedCardT; if (e) *e = pedCardE; }
+  return v;
+}
 // Pedido de reproducao vindo de FORA da tela (OK no card de "Continuar
 // assistindo", issue #93): o quadro seguinte cai no mesmo ramo de
 // detail_pediu_reproduzir do app.c, com a pagina ja aberta por baixo.

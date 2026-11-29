@@ -6,6 +6,7 @@
 #include "../linguas.h"
 #include <math.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,8 @@ typedef struct { DtsSubtitle cue; unsigned revision; } DtsQueuedSubtitle;
 #define DTS_DV_STARVED_WINDOWS 4
 struct DtsPlayback {
   int allow_p7, dv, starved; /* Dolby Vision path: passthrough audio, starvation fallback. */
+  int info_cpu_pct;          /* Info panel: decode/encode CPU share of the last 5 s window. */
+  double info_ahead;         /* Info panel: seconds fed ahead of the presented clock. */
   pthread_t thread;
   pthread_mutex_t lock;
   pthread_cond_t wake;
@@ -313,6 +316,11 @@ static void reportRate(DtsPlayback *p, DtsRate *rate, double presented,
     rate->audio, rate->video, rate->full, rate->paced, clock_seen, presented,
     audio_pts-presented, video_pts-presented);
   nativeEvent(p, event);
+  /* Painel de Informacoes do player: o ultimo retrato da janela de 5 s. */
+  pthread_mutex_lock(&p->lock);
+  p->info_cpu_pct = (now - rate->start) > 0 ? (int)(100.0 * rate->decode_cpu / (now - rate->start) + 0.5) : 0;
+  p->info_ahead = video_pts - presented < audio_pts - presented ? video_pts - presented : audio_pts - presented;
+  pthread_mutex_unlock(&p->lock);
   /* Dolby Vision path: the source cannot keep up when, window after window,
    * the worker spends its time waiting for the network with under a second of
    * video ahead. Four windows (20 s) hand playback back to the native player. */
@@ -558,6 +566,26 @@ static void *run(void *user) {
           (frame.kind == DTS_AUDIO && frame.size > 2 * 1024 * 1024)) {
         fail(p, "DTS packet exceeds playback memory budget"); break;
       }
+      // PACOTE SEM TEMPO VALIDO nao derruba a conversao (registro de 28/11,
+      // C1: "invalid packet or unavailable pipeline" no primeiro pacote e a
+      // conversao inteira caia). O adaptador recusa pts < 0 e pacote vazio.
+      //  - AUDIO com pts < 0 e o "priming" do codificador AC-3/E-AC-3 (o
+      //    primeiro quadro comeca ~5 ms ANTES do zero): sai so esse quadro; os
+      //    seguintes mantem o tempo certo, sem deslocar audio contra video.
+      //  - VIDEO sem pts usa o dts; ainda negativo, trava em 0. Nunca se
+      //    descarta video (o quadro seguinte depende dele).
+      //  - Vazio: descartado.
+      if (!frame.size || !frame.data) { have_frame = 0; continue; }
+      if (frame.pts_ns < 0) {
+        static int avisos;
+        if (frame.kind == DTS_AUDIO) {
+          if (avisos < 4) { avisos++; fprintf(stderr, "[dts] audio packet before zero dropped (pts %lld ns)\n", (long long)frame.pts_ns); }
+          have_frame = 0; continue;
+        }
+        if (frame.dts_ns >= 0 && frame.dts_ns != INT64_MIN) frame.pts_ns = frame.dts_ns;
+        if (frame.pts_ns < 0) frame.pts_ns = 0;
+        if (avisos < 4) { avisos++; fprintf(stderr, "[dts] video packet without valid pts repaired\n"); }
+      }
       have_frame = 1;
     }
     if (frame.kind == DTS_SUBTITLE) {
@@ -680,6 +708,15 @@ DtsPlayback *dts_playback_start(const char *url, const char *headers,
 void dts_playback_status(DtsPlayback *p, DtsPlaybackStatus *out) {
   if (!p || !out) return;
   pthread_mutex_lock(&p->lock); *out = p->status; out->native_loaded = p->load_complete; pthread_mutex_unlock(&p->lock);
+}
+void dts_playback_info(DtsPlayback *p, DtsPlaybackInfo *out) {
+  if (!out) return;
+  memset(out, 0, sizeof *out);
+  if (!p) return;
+  pthread_mutex_lock(&p->lock);
+  out->cpu_pct = p->info_cpu_pct; out->ahead = p->info_ahead;
+  pthread_mutex_unlock(&p->lock);
+  dts_engine_metrics(p->engine, &out->rede);
 }
 int dts_playback_event(DtsPlayback *p, char *json, size_t n) {
   int have;

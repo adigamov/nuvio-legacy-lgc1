@@ -16,6 +16,7 @@
 // TV tocando o mesmo arquivo: e o que comprovadamente funciona.
 #ifndef NV_VIDEO_H
 #define NV_VIDEO_H
+#include <stddef.h>
 
 // Registra no barramento e sobe o laco de eventos. 1 se deu certo.
 // Falhar aqui nao e fatal: o app segue sem video.
@@ -162,6 +163,9 @@ const char *video_cabecalhos(void);
 // transmitindo, e num MP4 ela e trabalho garantidamente perdido — o proprio
 // log dizia "nenhuma faixa lida" toda vez.
 void video_definir_mp4(int ehMp4);
+// 1 quando a fonte aberta e MP4/MOV (pelo stream ou pela extensao da URL).
+// Implementado no alvo LG (video.c); os outros alvos nao o chamam.
+int video_fonte_mp4(void);
 // RECONEXAO quando a rede cai no meio da reproducao (video_reconexao.h). Chamar
 // ANTES de video_tocar, como video_definir_dv; vale so para a proxima fonte
 // (video_tocar consome). Quem nao pede — trailer, canal ao vivo, que tem o
@@ -407,6 +411,27 @@ int  video_dts_estado(void);
 int  video_legenda_atual(void);   // -1 = desligada
 
 void video_escolher_audio(int i);
+// AUDIO NO IDIOMA (LG, video.c apPlanejar): 1 quando esta fonte nao tem faixa
+// tocavel no idioma desejado nem depois de toda a cadeia de conversao do DTS.
+// O app.c troca de fonte (so no automatico) e limpa. aceitar_qualquer(1) =
+// nenhuma fonte tinha o idioma: a que voltar a tocar fica como esta.
+int  video_audio_sem_idioma(void);
+// 1 = o app ainda esta resolvendo o audio (sonda, plano, conversao, recomeco):
+// avisos de "a TV nao toca este audio" esperam (player.c).
+int  video_audio_em_tratamento(void);
+// Painel de Informacoes do player: video, audio (faixas do arquivo e da TV),
+// conversao e rede, em linhas ("#Secao" / "Rotulo\tValor"). Devolve o tamanho.
+int  video_info_texto(char *dst, size_t cap);
+// Aviso do audio pendente (conversao, faixa escolhida, falha). O player chama
+// so com o video tocando; 1 = ha aviso em dst. `final` = 1 quando e resultado
+// (mostrar mais tempo), 0 quando e passo intermediario.
+int  video_aviso_audio_consumir(char *dst, int tam, int *final);
+void video_audio_sem_idioma_limpar(void);
+// O app saiu (0) ou voltou (1) ao primeiro plano (main.c, eventos de janela):
+// a marca de "conversao aberta" so vale em primeiro plano, e a saida registra
+// no log quem ficou na frente.
+void video_ciclo_primeiro_plano(int sim);
+void video_audio_aceitar_qualquer(int sim);
 void video_escolher_legenda(int i);   // -1 desliga
 // Texto da legenda EMBUTIDA em vigor quando o player nativo nao a desenha
 // (Samsung: o AVPlay so entrega o texto no onsubtitlechange, issue #122).

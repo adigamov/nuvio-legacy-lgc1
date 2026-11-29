@@ -1118,7 +1118,7 @@ static void filtroDefinir(int f) {
 // declare um catalogo desses cai direto no guia — e a resposta ao "se outro
 // addon de canais entrar, ele ja vai parar aqui".
 static int ehCanal(const char *t) {
-  static const char *tipos[] = { "channel", "tv", "channels", "live", "iptv" };
+  static const char *tipos[] = { "channel", "tv", "channels", "live", "iptv", "sport", "sports" };
   int i;
   if (!t || !t[0]) return 0;
   for (i = 0; i < (int)(sizeof tipos / sizeof tipos[0]); i++)

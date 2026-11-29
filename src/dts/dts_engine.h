@@ -12,6 +12,8 @@ typedef struct {
   uint64_t range_requests, range_bytes, range_wait_ns, range_max_wait_ns;
   uint64_t range_short_reads;
   uint64_t range_blocked_ns; /* Time the demux worker actually waits for ranges. */
+  uint64_t range_429;        /* "Too Many Requests" answers (server rate limit). */
+  uint64_t range_reuse;      /* Seeks served from bytes already read ahead. */
 } DtsEngineMetrics;
 void dts_engine_metrics(DtsEngine *, DtsEngineMetrics *out);
 /* Samsung remux readers: rings alive now and the most alive at once since the
@@ -19,8 +21,15 @@ void dts_engine_metrics(DtsEngine *, DtsEngineMetrics *out);
  * reset_peak sets the peak back to what is alive now. */
 typedef struct { int alive, peak; long long bytes, peak_bytes; } DtsEngineRings;
 void dts_engine_rings(DtsEngineRings *out, int reset_peak);
-/* Output for the next open: 1 = AC3 5.1 640 kbps, 0 = stereo AAC (default). */
-void dts_engine_set_ac3(int on);
+/* Output for the next open: DTS_SAIDA_EAC3 = E-AC-3 (Dolby Digital Plus) 5.1
+ * at 1024 kbps, falling back to AC3 when the build has no E-AC-3 encoder;
+ * DTS_SAIDA_AC3 = AC3 5.1 640 kbps; DTS_SAIDA_ESTEREO = stereo AAC (default). */
+#define DTS_SAIDA_ESTEREO 0
+#define DTS_SAIDA_AC3     1
+#define DTS_SAIDA_EAC3    2
+void dts_engine_set_ac3(int modo);
+/* The output the last open actually got (E-AC-3 can fall back to AC3). */
+int  dts_engine_saida_efetiva(void);
 /* Samsung remux only: ring of the single-connection reader, in MiB (8..32,
  * default 32), for rings allocated after the call. webOS never calls it. */
 void dts_engine_set_ring_mib(int mib);

@@ -661,6 +661,10 @@ int   ajustes_cw_fonte(void);
 int   ajustes_cw_desfocar_proximo(void);// blurContinueWatchingNextUp
 int   ajustes_cw_do_episodio_mais_alto(void); // nextUpFromFurthestEpisode
 int   ajustes_cw_proximo(void);   // 1 = 'a seguir' entra em Continuar assistindo (padrao)
+int   ajustes_cw_recentes(void);  // 1 = o que se acabou de ver (mesmo terminado) fica no Continuar (padrao)
+// Ao abrir um episodio ja visto (ou atras do progresso): 0 perguntar, 1 sempre o
+// proximo, 2 continuar de onde parou, 3 retomar o escolhido, 4 sempre do comeco.
+int   ajustes_ep_escolha(void);
 int   ajustes_cw_mostrar_nao_exibidos(void);  // showUnairedNextUp
 // continueWatchingSortMode: 0 default, 1 streaming_style, 2 split_upcoming
 int   ajustes_cw_ordem(void);

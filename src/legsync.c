@@ -456,8 +456,24 @@ static void autoEncerrar(const char *motivo) {
   printf("[legsync] automatico: encerra sem trocar (%s)\n", motivo); fflush(stdout);
 }
 
+// AVISO NA TELA quando o AutoSync nao tem com o que comparar (dono, 29/11:
+// "selecionei a legenda e ela nao sincronizou" sem dizer nada). O faixas.c le
+// e mostra (legsync_aviso_consumir), fora do lock.
+static char avisoTxt[200];
+static volatile int avisoPend;
+int legsync_aviso_consumir(char *dst, int tam) {
+  if (!avisoPend || !dst || tam < 2) return 0;
+  snprintf(dst, (size_t)tam, "%s", avisoTxt);
+  avisoPend = 0;
+  return 1;
+}
 static void autoFalhou(int semReferencia) {
-  if (semReferencia) { autoEncerrar("sem referencia para julgar outra"); return; }
+  if (semReferencia) {
+    snprintf(avisoTxt, sizeof avisoTxt, "%s",
+             "Auto-sync isn't possible for this source: the video has no subtitles to compare against. Adjust the delay manually if needed.");
+    avisoPend = 1;
+    autoEncerrar("sem referencia para julgar outra"); return;
+  }
   if (L.autoTrocasEp == 0 && L.nAutoTent < LS_AUTO_MAX && L.primIdioma[0]) {
     L.autoPend = 1;
     printf("[legsync] automatico: referencia recusou; troca uma vez\n"); fflush(stdout);

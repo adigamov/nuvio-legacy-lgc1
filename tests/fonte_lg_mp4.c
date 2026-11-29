@@ -68,12 +68,13 @@ int main(void) {
   fonte(&l[0], "MKV DV 2160p", 2160, 0, 1, "2160p DV HDR10 BluRay REMUX");
   fonte(&l[1], "MP4 HDR 2160p", 2160, 1, 0, "2160p HDR10 WEB-DL");
 #if NV_STREAMS_LG
-  espera("MP4 HDR 2160p", vence(l, 2), "LG, auto-play+HDR+DV: MKV DV 2160p x MP4 HDR 2160p");
-  // Dentro dos MP4 da faixa: DV > HDR > SDR.
+  // No DV MP4 in the band: MP4 first does not apply, MKV DV keeps winning.
+  espera("MKV DV 2160p", vence(l, 2), "LG, auto-play+HDR+DV: MKV DV 2160p x MP4 HDR 2160p (sem MP4 DV)");
+  // A DV MP4 in the band is promoted above everything else in it.
   fonte(&l[2], "MP4 SDR 2160p", 2160, 1, 0, "2160p WEB-DL");
   fonte(&l[3], "MP4 DV 2160p", 2160, 1, 1, "2160p DV WEB-DL");
   espera("MP4 DV 2160p", vence(l, 4), "LG: MP4 DV > MP4 HDR > MP4 SDR > MKV DV");
-  espera("MP4 HDR 2160p", vence(l, 3), "LG: MP4 HDR > MP4 SDR");
+  espera("MKV DV 2160p", vence(l, 3), "LG: sem MP4 DV, MP4 HDR/SDR nao sobem (MKV DV vence)");
   // Nunca desce de resolucao: 4K MKV ganha de 1080p MP4.
   fonte(&l[0], "MKV 2160p", 2160, 0, 0, "2160p HDR10 BluRay");
   fonte(&l[1], "MP4 1080p", 1080, 1, 0, "1080p HDR10 WEB-DL");
@@ -97,7 +98,10 @@ int main(void) {
   cfg(1, 0, 1);
   espera("MKV HDR 2160p", vence(l, 2), "LG, auto-play desligado (MKV HDR x MP4 SDR)");
   cfg(0, 0, 1);
-  espera("MP4 SDR 2160p", vence(l, 2), "LG, as tres ligadas (MKV HDR x MP4 SDR)");
+  espera("MKV HDR 2160p", vence(l, 2), "LG, as tres ligadas, sem MP4 DV (MKV HDR x MP4 SDR)");
+  // With a DV MP4 in the band, it jumps ahead of the MKV HDR.
+  fonte(&l[2], "MP4 DV 2160p", 2160, 1, 1, "2160p DV WEB-DL");
+  espera("MP4 DV 2160p", vence(l, 3), "LG, as tres ligadas, com MP4 DV (MKV HDR x MP4 SDR x MP4 DV)");
   // HDR fora de "Preferir". Em "Indiferente" o MP4 da faixa ja ganha pela regra
   // de sempre (+300 sem o HDR contar), entao o caso que mostra a regra DESLIGADA
   // e "Evitar": la o MKV SDR ganha do MP4 HDR — com a regra ligada perderia.

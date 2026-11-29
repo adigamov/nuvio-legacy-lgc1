@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <time.h>
 #include <errno.h>
+#include <math.h>
 // strcasestr is a GNU extension: the webOS toolchain and emcc do not declare it.
 static int contemSemCaixa(const char *h, const char *n) {
   size_t k = strlen(n);
@@ -456,6 +457,50 @@ static LegendaDocumento *montarTempos(const Tempo *v, int n, const char *idioma,
   free(c);
   return d;
 }
+// LEGENDA DE IMAGEM (PGS) COMO REFERENCIA (dono, 29/11). O AutoSync so usa
+// TEMPO, e o indice do MKV ja tem o tempo de todo bloco da faixa: sem baixar
+// bitmap nenhum, a referencia sai em segundos. No PGS cada fala sao DOIS
+// blocos — o que mostra e o que limpa — e o indice nao diz qual e qual. Os
+// tempos ordenados se juntam aos pares; das duas fases possiveis (comecando
+// no 1o ou no 2o bloco) fica a em que as "falas" parecem falas (mediana perto
+// de 2,5 s, poucas acima de 8 s). Errar a fase da intervalos entre falas, que
+// o portao de confianca do AutoSync recusa — nunca uma correcao inventada.
+static int cmpDouble(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y;
+}
+static double notaFase(const double *t, int n, int fase) {
+  double d[4096], med; int k = 0, longas = 0, i;
+  for (i = fase; i + 1 < n && k < 4096; i += 2) {
+    d[k] = t[i + 1] - t[i];
+    if (d[k] > 8.0) longas++;
+    k++;
+  }
+  if (k < 8) return 1e9;
+  qsort(d, (size_t)k, sizeof *d, cmpDouble);
+  med = d[k / 2];
+  return fabs(med - 2.5) + 10.0 * longas / k;
+}
+static int temposPgs(const LegRefPonto *pp, int np, Tempo **saida) {
+  double *t; Tempo *v; int i, n = 0, fase;
+  *saida = NULL;
+  if (np < 16) return 0;
+  t = malloc((size_t)np * sizeof *t);
+  v = malloc((size_t)(np / 2 + 1) * sizeof *v);
+  if (!t || !v) { free(t); free(v); return -1; }
+  for (i = 0; i < np; i++) t[i] = pp[i].inicio;
+  qsort(t, (size_t)np, sizeof *t, cmpDouble);
+  fase = notaFase(t, np, 0) <= notaFase(t, np, 1) ? 0 : 1;
+  for (i = fase; i + 1 < np; i += 2) {
+    double d = t[i + 1] - t[i];
+    if (d <= 0.05 || d > 12.0) continue;   // par impossivel para uma fala
+    v[n].inicio = t[i]; v[n].fim = t[i + 1]; n++;
+  }
+  fprintf(stderr, "[legref] pgs: %d blocos no indice, fase %d, %d falas\n", np, fase, n);
+  free(t);
+  if (n < 8) { free(v); return 0; }
+  *saida = v;
+  return n;
+}
 static int cmpTempo(const void *a, const void *b) {
   const Tempo *x = a, *y = b; return x->inicio < y->inicio ? -1 : x->inicio > y->inicio;
 }
@@ -749,7 +794,7 @@ static LegendaDocumento *coletar(Job *j, LegRefStatus *st) {
   unsigned char *cab = NULL, *tracks = NULL, *cues = NULL, *bufTr;
   long long segData = -1, posTracks = -1, posCues = -1, posInfo = -1;
   double escala = 1e-6;   // TimestampScale padrao (1 ms) em segundos
-  Faixa fx[LR_FAIXAS]; int nF = 0, escolhida = -1, i, semRel = 0, nP, cand[LR_FAIXAS], nCand = 0;
+  Faixa fx[LR_FAIXAS]; int nF = 0, escolhida = -1, i, semRel = 0, nP, cand[LR_FAIXAS], nCand = 0, pgs = 0;
   LegRefPonto *pts = NULL; Evento *ev = NULL; int nEv = 0;
   LegendaDocumento *doc = NULL; int ass;
   // 1. Cabeca do arquivo. O primeiro pedido segue redirects (debrid) e guarda
@@ -825,6 +870,17 @@ static LegendaDocumento *coletar(Job *j, LegRefStatus *st) {
       for (e = 0; e < j->p.nExcl; e++) if (j->p.excl[e] == fx[i].numero) ok[i] = 0;
     }
     nCand = ordenar(ids, nms, ok, nF, j->p.idioma, cand);
+    // Sem faixa de TEXTO: a de IMAGEM (PGS) da os tempos (temposPgs).
+    if (!nCand) {
+      for (i = 0; i < nF; i++) {
+        int e;
+        ok[i] = fx[i].tipo == 0x11 && !strcmp(fx[i].codec, "S_HDMV/PGS") &&
+                !letreiro(&fx[i]) && !comentario(fx[i].nome);
+        for (e = 0; e < j->p.nExcl; e++) if (j->p.excl[e] == fx[i].numero) ok[i] = 0;
+      }
+      nCand = ordenar(ids, nms, ok, nF, j->p.idioma, cand);
+      if (nCand) pgs = 1;
+    }
   }
   if (!nCand) { j->erro = LEGREF_SEM_FAIXA; goto fim; }
   escolhida = cand[0];
@@ -835,7 +891,7 @@ static LegendaDocumento *coletar(Job *j, LegRefStatus *st) {
   if (!cues) goto fim;
   // 3b. Validacao cruzada: o mesmo Cues traz os tempos das outras faixas de
   // texto (com CueDuration). Custa zero Range a mais.
-  if (nCand > 1) {
+  if (nCand > 1 && !pgs) {
     Tempo *tv[8] = { 0 }; int nt[8] = { 0 }, nv = nCand < 8 ? nCand : 8, desc = 0, x;
     for (x = 0; x < nv; x++) {
       LegRefPonto *pp = NULL; int sr = 0, np = legref_cues(cues + oCu, nCu, fx[cand[x]].numero, escala, &pp, &sr), todos = np > 0 && !sr;
@@ -862,6 +918,26 @@ static LegendaDocumento *coletar(Job *j, LegRefStatus *st) {
   if (nP < 0) { j->erro = LEGREF_ORCAMENTO; goto fim; }
   // Um CuePoint sem posicao relativa e um bloco que nao sabemos buscar: a
   // faixa nao sai inteira, entao nao serve.
+  if (pgs) {
+    // PGS: so o indice. Com CueDuration em todo ponto, os tempos ja sao as
+    // falas; sem, os pares mostrar/limpar (temposPgs).
+    Tempo *tv = NULL; char ident[32]; int nt = 0, todos = nP > 0;
+    for (i = 0; i < nP; i++) if (!(pts[i].dur > 0)) todos = 0;
+    if (nP < 1) { j->erro = LEGREF_SEM_INDICE; goto fim; }
+    if (todos && (tv = malloc((size_t)nP * sizeof *tv))) {
+      for (i = 0; i < nP; i++) { tv[i].inicio = pts[i].inicio; tv[i].fim = pts[i].inicio + pts[i].dur; }
+      nt = nP;
+    } else nt = temposPgs(pts, nP, &tv);
+    if (nt < 0) { j->erro = LEGREF_MEMORIA; goto fim; }
+    if (!nt || !tv) { free(tv); j->erro = LEGREF_SEM_INDICE; goto fim; }
+    qsort(tv, (size_t)nt, sizeof *tv, cmpTempo);
+    snprintf(ident, sizeof ident, "mkv-pgs:%d", fx[escolhida].numero);
+    progresso(j, nt, nt);
+    doc = montarTempos(tv, nt, fx[escolhida].idioma, ident, 0, j->p.sessao);
+    free(tv);
+    if (!doc) j->erro = LEGREF_MEMORIA;
+    goto fim;
+  }
   if (semRel || nP < 1) { j->erro = LEGREF_SEM_INDICE; goto fim; }
   // SRT com CueDuration em todo ponto (ffmpeg e mkvmerge gravam): o indice
   // JA TEM os tempos. Um Range em vez de um por fala (um longa: ~1300

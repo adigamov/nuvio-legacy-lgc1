@@ -42,6 +42,22 @@ int esmaecer_segura_protetor_tv(void) { return 0; }
 void esmaecer_protetor_publicador(void (*publicar)(void)) { publicar(); }
 char *dados_ler(const char *nome) { (void)nome; return NULL; }
 int dados_gravar(const char *nome, const char *conteudo) { (void)nome; (void)conteudo; return 1; }
+int dados_apagar(const char *nome) { (void)nome; return 1; }
+// O recomeco da conversao por erro de rede (bombearDts -> iniciarDts) tornou
+// alcancaveis estes simbolos; nenhum cenario deste teste abre conversao.
+int ajustes_dts_ac3(void) { return 1; }
+int ajustes_dv7(void) { return 0; }
+int dts_engine_saida_efetiva(void) { return 0; }
+void dts_engine_set_ac3(int modo) { (void)modo; }
+void dts_engine_set_ahead_mib(int mib) { (void)mib; }
+void dts_playback_next_dv(int on) { (void)on; }
+void dts_playback_next_p7(int on) { (void)on; }
+DtsPlayback *dts_playback_start(const char *url, const char *headers, int audio_stream, double position,
+                                int paused, const char *window, int webos_major,
+                                const DtsTrack *selected, int ordinal, int count) {
+  (void)url;(void)headers;(void)audio_stream;(void)position;(void)paused;(void)window;
+  (void)webos_major;(void)selected;(void)ordinal;(void)count; assert(0); return NULL;
+}
 void marco(const char *name) { (void)name; }
 const char *i18n(const char *s) { return s; }
 const char *rede_url_publica(const char *url,char *dst,unsigned n) { snprintf(dst,n,"%s",url);return dst; }

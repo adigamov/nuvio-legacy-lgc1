@@ -95,6 +95,9 @@ double legsync_posicao(double posSeg);
 // Escolha da legenda PRINCIPAL (faixas.c). externa: no lugar de
 // legenda_carregar. outra: embutida (1) ou nenhuma (0).
 void legsync_primaria_externa(const char *url, const char *idioma, const char *origem);
+// Aviso pendente para a tela ("o AutoSync nao tem com o que comparar"); 1 = ha,
+// copiado em dst e consumido.
+int  legsync_aviso_consumir(char *dst, int tam);
 void legsync_primaria_outra(int embutida);
 
 // Ajuste local, ligado por padrão. Desligar cancela o plano, preserva o manual.

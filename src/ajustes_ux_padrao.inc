@@ -353,3 +353,5 @@
   0, /* gradient smoothing: Automatic */
   0, /* hero logo and information size: Normal */
   0, /* folder hero details: On (V_LIGA 0) */
+  0, /* keep what you just watched in Continue Watching: On (V_LIGA 0) */
+  0, /* when opening an already-watched episode: Ask (V_EP_ESCOLHA 0) */

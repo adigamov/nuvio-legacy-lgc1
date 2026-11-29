@@ -143,6 +143,8 @@
 #include "p2p.h"
 #include "p2pmotor.h"
 #include "player.h"
+#include "progresso.h"
+#include "cwpergunta.h"
 #include "dvtela.h"
 #include "legsync.h"
 #include "badges.h"
@@ -172,6 +174,7 @@ void video_tpk_cdn_arquivo(const char *url, int usenet, int item, int file);
 #include "colecoes.h"
 #include "posterprov.h"
 #include "proximo.h"
+#include "vistoep.h"
 #include "trakt.h"
 #include "visto.h"
 #include "faixas.h"
@@ -307,6 +310,136 @@ static int autoParcialPronto(void) {
 // instante ainda nao tem a lista de episodios nem o "proximo" que
 // continuar_desenhar calculou para desenhar o card.
 static int cwTocarT, cwTocarE;
+// "QUAL EPISODIO?" (dono, 29/11; cwpergunta.h). Abrir um episodio ja visto,
+// ou um anterior a algum ja visto, pergunta o que tocar — ou, com
+// "Ao abrir um episodio ja visto" fora de Perguntar, escolhe sozinho.
+// Vale para o card de episodio da pagina do titulo e para o card do
+// Continuar assistindo (epEscCw). Visto = o mapa de vistos (Trakt/conta)
+// ou o progresso local alem do limiar de concluido.
+enum { EPO_PROXIMO = 1, EPO_LACUNA, EPO_ADIANTE, EPO_RETOMAR, EPO_COMECO };
+static int epEscPendente, epEscPular, epEscInicio, epEscCw, epEscIdx, epEscN;
+static int epEscTipo[CWP_MAX], epEscT[CWP_MAX], epEscE[CWP_MAX];
+static double epEscSeg;
+static char epEscId[48];
+typedef struct { int t, e; } EpTE;
+
+static int epTEcmp(const void *a, const void *b) {
+  const EpTE *x = a, *y = b;
+  return x->t != y->t ? (x->t < y->t ? -1 : 1) : (x->e < y->e ? -1 : x->e > y->e);
+}
+
+// Progresso LOCAL de (t, e): 1 com posicao e duracao; `id` o content id dele.
+static int epProgresso(const char *imdb, int t, int e, char *id, unsigned nid, double *pos, double *dur) {
+  ProgRegistro rg; char chave[64]; int tt = t, ee = e;
+  prog_content_id(id, nid, imdb, &tt, &ee);
+  prog_chave(chave, sizeof chave, id, tt, ee);
+  if (!prog_por_chave(chave, &rg) || rg.durSeg <= 1.0) return 0;
+  *pos = rg.posSeg; *dur = rg.durSeg;
+  return 1;
+}
+
+// Arma o episodio escolhido para o ramo de reproducao.
+static void epEscAplicar(int tipo, int t, int e, int *doInicio) {
+  cwTocarT = t; cwTocarE = e;
+  if (tipo == EPO_RETOMAR) player_retomar_em(epEscId, t, e, epEscSeg);
+  else if (tipo == EPO_COMECO) *doInicio = 1;
+  printf("[ep] tocar T%dE%d (%s)\n", t, e,
+         tipo == EPO_PROXIMO ? "proximo" : tipo == EPO_LACUNA ? "primeiro nao visto" :
+         tipo == EPO_ADIANTE ? "de onde parou" : tipo == EPO_RETOMAR ? "retomar" : "do comeco");
+  fflush(stdout);
+}
+
+static void epEscRotulo(char *d, size_t n, const char *txt, int t, int e) {
+  snprintf(d, n, "%s: S%dE%d", i18n(txt), t, e);
+}
+
+// 1 = a pergunta abriu e a reproducao espera a resposta. 0 = segue (talvez com
+// o episodio trocado em cwTocarT/E, ou doInicio armado).
+static int epEscolher(int k, int t, int e, int *doInicio) {
+  enum { MAXEP = 3000 };
+  static EpTE L[MAXEP];
+  static unsigned char W[MAXEP];
+  const CatItem *ci = cat_item(k);
+  long long agora = (long long)time(NULL) * 1000LL;
+  int n, i, m = 0, iS = -1, ultimo = -1, kl, vistoSel, retoma, iN, iA, iL, modo, padrao;
+  double pos = 0.0, dur = 0.0;
+  char rot[CWP_MAX][128], l1[160];
+  const char *rp[CWP_MAX], *ic[CWP_MAX];
+  if (!ci || strcmp(ci->tipo, "series") || !ci->imdb[0] || e <= 0) return 0;
+  kl = cat_indice_titulo(ci->imdb, k);
+  if (kl < 0) kl = k;
+  n = cat_n_episodios(kl);
+  for (i = 0; i < n && m < MAXEP; i++) {
+    const CatEp *ep = cat_episodio(kl, i);
+    long long q;
+    if (!ep || ep->episodio <= 0) continue;
+    if (ep->temporada == 0 && t != 0) continue;   // especiais so contam escolhidos
+    q = prox_episodio_data_ms(ep);
+    if (q != PROX_SEM_DATA && q > agora && !(ep->temporada == t && ep->episodio == e)) continue;
+    L[m].t = ep->temporada; L[m].e = ep->episodio; m++;
+  }
+  qsort(L, (size_t)m, sizeof L[0], epTEcmp);
+  for (i = 0; i < m; i++) {
+    char tmp[48]; double p, d;
+    W[i] = vistoep_estado(ci->imdb, L[i].t, L[i].e) == 1;
+    if (!W[i] && epProgresso(ci->imdb, L[i].t, L[i].e, tmp, sizeof tmp, &p, &d) &&
+        p * 100.0 >= d * ajustes_cw_concluido()) W[i] = 1;
+    if (W[i]) ultimo = i;
+    if (L[i].t == t && L[i].e == e) iS = i;
+  }
+  if (iS < 0) return 0;
+  vistoSel = W[iS];
+  if (!vistoSel && ultimo <= iS) return 0;   // nada visto adiante: toca normal
+  epEscId[0] = 0;
+  retoma = epProgresso(ci->imdb, t, e, epEscId, sizeof epEscId, &pos, &dur) &&
+           pos > 30.0 && pos < dur * 0.9;
+  if (!epEscId[0]) snprintf(epEscId, sizeof epEscId, "%s", ci->imdb);
+  epEscSeg = pos > 30.0 ? pos - 5.0 : pos;
+  iN = iS + 1 < m ? iS + 1 : -1;
+  iA = ultimo + 1 < m && ultimo + 1 > iS ? ultimo + 1 : -1;
+  if (iA == iN) iA = -1;
+  iL = -1;
+  for (i = iS + 1; i < ultimo; i++) if (!W[i]) { iL = i; break; }
+  if (iL == iN || iL == iA) iL = -1;
+  printf("[ep] T%dE%d %s, ultimo visto %s; proximo %d lacuna %d adiante %d; retomar %s (%.0f/%.0fs)\n",
+         t, e, vistoSel ? "watched" : "unwatched", ultimo >= 0 ? "yes" : "no",
+         iN, iL, iA, retoma ? "yes" : "no", pos, dur);
+
+  modo = ajustes_ep_escolha();
+  if (modo != 0) {
+    int sel = modo == 4 || !retoma ? EPO_COMECO : EPO_RETOMAR;
+    if (!vistoSel) {
+      if (modo == 4) epEscAplicar(EPO_COMECO, t, e, doInicio);
+      return 0;   // nao visto: toca o escolhido, retomando se houver ponto
+    }
+    if (modo == 1 && iN >= 0) epEscAplicar(EPO_PROXIMO, L[iN].t, L[iN].e, doInicio);
+    else if (modo == 2 && iA >= 0) epEscAplicar(EPO_ADIANTE, L[iA].t, L[iA].e, doInicio);
+    else if (modo == 2 && iN >= 0) epEscAplicar(EPO_PROXIMO, L[iN].t, L[iN].e, doInicio);
+    else epEscAplicar(sel, t, e, doInicio);
+    return 0;
+  }
+
+  epEscN = 0;
+#define EP_OPC(tipo_, idx_, txt_, ico_) do { \
+    epEscTipo[epEscN] = (tipo_); epEscT[epEscN] = L[idx_].t; epEscE[epEscN] = L[idx_].e; \
+    epEscRotulo(rot[epEscN], sizeof rot[0], (txt_), L[idx_].t, L[idx_].e); \
+    rp[epEscN] = rot[epEscN]; ic[epEscN] = (ico_); epEscN++; } while (0)
+  if (iN >= 0) EP_OPC(EPO_PROXIMO, iN, "Próximo episódio", "pl_play-f");
+  if (iL >= 0) EP_OPC(EPO_LACUNA, iL, "Primeiro não visto", "pl_play-f");
+  if (iA >= 0) EP_OPC(EPO_ADIANTE, iA, "Continuar de onde parou", "pl_play-f");
+  if (retoma) EP_OPC(EPO_RETOMAR, iS, "Retomar", "pl_rotate-ccw");
+  else EP_OPC(EPO_COMECO, iS, "Assistir do começo", "pl_rotate-ccw");
+#undef EP_OPC
+  // Em foco: visto e com ponto antes dos 90% -> retomar; visto -> o proximo;
+  // nao visto -> ele mesmo.
+  padrao = epEscN - 1;
+  if (vistoSel && !retoma && iN >= 0) padrao = 0;
+  snprintf(l1, sizeof l1, "%s S%dE%d", i18n(vistoSel ? "Você já assistiu" : "Você já assistiu episódios depois de"), t, e);
+  cwpergunta_abrir(l1, ci->titulo, rp, ic, epEscN, padrao);
+  epEscIdx = k;
+  epEscPendente = 1;
+  return 1;
+}
 // Episode the source sheet was opened FOR (#513). Not cwTocar: that slot is
 // rewritten every frame by Continue Watching, the island and the agenda, and
 // the sheet stays up across frames (stream_folha_aberta eats the keys). A
@@ -716,6 +849,9 @@ static void limparFontePendente(void) {
   fontePendenteGeracao = 0;
   fontePendenteId[0] = 0;
 }
+// A primeira fonte que a busca por audio no idioma deixou para tras (a melhor
+// da lista): volta para ela quando nenhuma outra tem o idioma. -1 = nenhuma.
+static int audioPrimeiraFonte = -1;
 static void limparFonteVOD(void) {
   fontefalha_sessao_liberar(fonteFalha); fonteFalha = NULL;
   fonteFalhaEsperando = fonteFalhaN = 0;
@@ -724,6 +860,9 @@ static void limparFonteVOD(void) {
   vodRenovou = 0; vodRenovandoDesde = 0;
   antAberta = -1;
   fonteVODAutomatica = 0;
+  audioPrimeiraFonte = -1;
+  video_audio_aceitar_qualquer(0);
+  video_audio_sem_idioma_limpar();
   voltaAtiva = 0;
   memset(&voltaFonte, 0, sizeof voltaFonte);
   buscaNextAlvo[0] = 0;
@@ -3367,9 +3506,52 @@ static void abrirFonteManualDireta(const Stream *s) {
   fonteManualDesde = SDL_GetTicks();
   if (!fonteManualDesde) fonteManualDesde = 1;
 }
+// AUDIO NO IDIOMA (dono, 29/11): a fonte do automatico sem faixa tocavel no
+// idioma (depois de toda a cadeia de conversao do DTS, video.c) da lugar a
+// proxima, SEM o teto de tentativas — ate achar uma que toque o idioma. Se
+// nenhuma tiver, volta a primeira (a melhor da lista) e fica com o audio dela.
+static int trocarFontePorAudio(void) {
+  int atual = stream_atual(), prox;
+  video_audio_sem_idioma_limpar();
+  if (audioPrimeiraFonte < 0) audioPrimeiraFonte = atual;
+  if (atual >= 0) stream_automatico_excluir(atual);
+  prox = stream_proxima_vod(atual);
+  if (prox < 0) {
+    const Stream *s = stream_item(audioPrimeiraFonte);
+    printf("[fonte] audio: nenhuma fonte com o idioma; volta a %d\n", audioPrimeiraFonte);
+    fflush(stdout);
+    video_audio_aceitar_qualquer(1);
+    fonteVODAutomatica = 0;
+    if (s && s->url[0] && audioPrimeiraFonte != atual) {
+      double pos = video_pos();
+      if (pos >= 0.0 && isfinite(pos)) player_definir_retomada_fonte(pos);
+      player_voltar_a_esperar();
+      player_definir_fonte(s->url);
+      fonteVODDesde = SDL_GetTicks();
+    }
+    player_toast(i18n("No source has audio in your language: playing the best available"), 6000);
+    return 1;
+  }
+  { double pos = video_pos();
+    if (pos >= 0.0 && isfinite(pos)) player_definir_retomada_fonte(pos); }
+  player_voltar_a_esperar();
+  fonteVODTentativas = 0;   // a busca por audio nao gasta o teto da falha comum
+  if (pedirProximaFonteVOD(atual)) {
+    player_toast(i18n("No audio in your language here: trying the next source"), 4000);
+    printf("[fonte] audio: fonte %d sem o idioma; procurando a proxima\n", atual);
+    fflush(stdout);
+  }
+  return 1;
+}
 static void tentarProximaFonteVOD(void) {
   Uint32 desde;
   int atual, motivo = 0;
+  if (video_audio_sem_idioma()) {
+    // Fonte escolhida a mao: nao troca (o aviso do video.c ja disse o que ha).
+    if (!fonteVODAutomatica || player_id_canal()[0] || !player_aberto() || player_quer_sair())
+      video_audio_sem_idioma_limpar();
+    else if (aguardandoFonte == 0) { (void)trocarFontePorAudio(); return; }
+  }
   if (!fonteVODAutomatica || player_id_canal()[0] || !player_aberto() ||
       player_quer_sair() || aguardandoFonte != 0 || !fonteVODDesde) return;
   // Warning clips already stopped their pipeline: never reconnect or retry
@@ -4230,6 +4412,8 @@ static int relogioPedidoPagina(void) {
 }
 
 void app_evento(const SDL_Event *e) {
+  // A pergunta do episodio terminado fica com as teclas enquanto esta de pe.
+  if (cwpergunta_aberta() && cwpergunta_evento(e)) return;
   if (musicaui_aberta()) {
     if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_TERMINATING || e->type == SDL_QUIT)
       musicaui_fechar();
@@ -5721,6 +5905,10 @@ void app_atualizar(float dt, Uint32 agora) {
                                 (long long)time(NULL) * 1000LL, &prox)) {
                 cwTocarT = prox.temporada; cwTocarE = prox.episodio;
                 tocar = 1;
+                // "MANTER O QUE VOCE ACABOU DE VER" (dono, 29/11): o card do
+                // episodio terminado vai como O PROPRIO episodio, e o ramo de
+                // reproducao pergunta (epEscolher) — proximo, retomar etc.
+                if (ajustes_cw_recentes()) { cwTocarT = cw->temporada; cwTocarE = cw->episodio; }
               } else
                 printf("[cw] %s terminado e sem proximo: abrindo so a pagina\n", cw->imdb);
             } else {
@@ -5741,7 +5929,10 @@ void app_atualizar(float dt, Uint32 agora) {
         }
         abrirTitulo(&it, 1, 1);
         if (cwEspera) desc_episodios(detail_indice(), 0);
-        if (tocar) detail_pedir_reproduzir();
+        if (tocar) {
+          detail_pedir_reproduzir();
+          if (cw && !strcmp(cw->tipo, "series")) epEscCw = 1;
+        }
       }
     } else if (tela == TELA_BUSCA && busca_pediu_pessoa(&pedPessoa)) {
       abrirPessoa(&pedPessoa);
@@ -5861,8 +6052,30 @@ void app_atualizar(float dt, Uint32 agora) {
     // unica diferenca e a trava de retomada, armada depois de o episodio ficar
     // definitivo — player_do_inicio sobrevive as re-chamadas tardias de
     // player_definir_episodio.
-    int doInicio = detail_pediu_do_inicio();
-    if ((detail_pediu_reproduzir() || doInicio) && aguardandoFonte != 2) {
+    // A RESPOSTA da pergunta "qual episodio" (epEscolher): arma o episodio e
+    // pede a reproducao de novo, sem perguntar outra vez.
+    if (epEscPendente && !cwpergunta_aberta()) {
+      int r = cwpergunta_resultado(), ini = 0;
+      epEscPendente = 0;
+      if (r > 0 && r <= epEscN && detail_aberto() && detail_indice() == epEscIdx) {
+        epEscAplicar(epEscTipo[r - 1], epEscT[r - 1], epEscE[r - 1], &ini);
+        epEscInicio = ini; epEscPular = 1;
+        detail_pedir_reproduzir();
+      }
+    }
+    int doInicio = detail_pediu_do_inicio() || epEscInicio;
+    int pedRep = detail_pediu_reproduzir(), cardT = 0, cardE = 0;
+    int doCard = detail_pediu_do_card(&cardT, &cardE);
+    epEscInicio = 0;
+    if ((pedRep || doInicio) && aguardandoFonte != 2) {
+      // "Assistir do comeco" e a resposta ja dada nao perguntam.
+      if (pedRep && !doInicio && !epEscPular && (doCard || epEscCw) && !cwpergunta_aberta()) {
+        int tt = doCard ? cardT : cwTocarT, ee = doCard ? cardE : cwTocarE;
+        if (ee > 0 && epEscolher(detail_indice(), tt, ee, &doInicio)) pedRep = 0;
+      }
+      epEscPular = 0; epEscCw = 0;
+    }
+    if ((pedRep || doInicio) && aguardandoFonte != 2) {
       marco("abrir: reproduzir pedido");
       // A tela abre JA, no estado "abrindo fonte", e a escolha acontece depois.
       // Escolher antes deixaria o botao sem resposta por segundos, e escolher
@@ -6546,8 +6759,16 @@ void app_atualizar(float dt, Uint32 agora) {
       int titulo=player_aberto()?player_indice():detail_indice(), t=0,e=0;
       char imdb[64];
       const CatItem *ci = cat_item(titulo);
+      // TROCA DE FONTE NO MEIO DO FILME (dono, 29/11): a fonte nova continua
+      // do SEGUNDO em que a outra estava — antes voltava ao progresso salvo,
+      // que e uma porcentagem arredondada ("retomada 1%").
+      double posTroca = -1.0; int tTroca = -1, eTroca = -1;
       snprintf(imdb, sizeof imdb, "%s", ci ? ci->imdb : "");
-      if (player_aberto()) { player_episodio_atual(&t,&e); player_encerrar_fonte(); }
+      if (player_aberto()) {
+        player_episodio_atual(&t,&e);
+        posTroca = video_pos(); tTroca = t; eTroca = e;
+        player_encerrar_fonte();
+      }
       else detail_ep_foco(&t,&e);
       // O EPISODIO TRAVADO NO PEDIDO DA FOLHA ganha do foco (#513): com a
       // folha aberta o foco da pagina ja nao diz qual card pediu fontes —
@@ -6558,6 +6779,11 @@ void app_atualizar(float dt, Uint32 agora) {
       diagnostico_cancelar_vazao();
       player_abrir(cat_indice_vivo(titulo, imdb),NULL);
       player_definir_episodio(t,e);
+      if (posTroca > 1.0 && isfinite(posTroca) && t == tTroca && e == eTroca) {
+        player_definir_retomada_fonte(posTroca);
+        printf("[fonte] troca a mao: a nova continua de %.1fs\n", posTroca);
+        fflush(stdout);
+      }
       stream_definir_atual(fonte);
       // Qualquer escolha nova invalida a resposta de um torrent anterior; o
       // motor P2P corta o pedido velho ja (sem isso a escolha nova esperaria
@@ -6999,6 +7225,8 @@ static void desenharAtrasDoPainel(void *ctx) {
   if (!detail_cobre_tela()) vertudo_desenhar(agora);
   // Com o painel de Salvos na tela o menu do cartaz e desenhado DEPOIS dele
   // (desenharTelas): e o painel que o abre, e por baixo ele ficaria sob o veu.
+  // A pergunta "qual episodio" aberta sem a pagina do titulo, por cima da home.
+  if (cwpergunta_aberta() && !detail_aberto() && !player_aberto()) cwpergunta_desenhar(agora);
   if (!spainel_visivel() && !detail_aberto()) {
     CAMADA_SE(ctx_aberto());
     ctx_desenhar(agora);
@@ -7008,6 +7236,8 @@ static void desenharAtrasDoPainel(void *ctx) {
   sidebarToqueRegistrar(1);
 #endif
   detail_desenhar(agora);
+  // A pergunta "qual episodio" (cwpergunta.h), por cima da pagina do titulo.
+  if (cwpergunta_aberta() && detail_aberto() && !player_aberto()) { CAMADA_SE(1); cwpergunta_desenhar(agora); }
   // Aberto de dentro da pagina do titulo, o menu vai POR CIMA dela.
   if (!spainel_visivel() && detail_aberto() && ctx_aberto()) {
     CAMADA_SE(1);

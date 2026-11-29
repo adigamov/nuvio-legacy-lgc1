@@ -275,6 +275,13 @@ extern int    txt_pendentes;
 // gastar orcamento. Para medir/quebrar texto; nao desenha nada.
 int  txt_largura(TxtEstilo estilo, const char *s);
 int  txt_largura_familia(TxtEstilo estilo, const char *s, TxtFamilia familia);
+// O mesmo com negrito/italico (TXT_ENF_*): a quebra da legenda mede assim.
+int  txt_largura_enfase(TxtEstilo estilo, const char *s, TxtFamilia familia, int enfase);
+// LEGENDA FORA DO ORCAMENTO: entre txt_isento(1) e txt_isento(0) as linhas
+// novas rasterizam no mesmo quadro, sem o teto por quadro. Uma fala tem de
+// aparecer inteira no quadro em que comeca (antes, estourado o teto, a segunda
+// linha voltava vazia). Custa alguns ms no quadro em que a fala entra.
+void txt_isento(int ligado);
 
 // `dirRecursos` e a pasta que contem fonts/. No aparelho e a pasta do app; no
 // Mac, a pasta do pacote — sem esse parametro a fonte so era procurada ao lado

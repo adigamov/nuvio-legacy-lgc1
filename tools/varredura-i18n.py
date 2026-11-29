@@ -385,6 +385,8 @@ IGNORAR = {
     "%s/poster/%02d.jpg",           # caminho da arte dos dados de exemplo (socialvis.c, so teste)
     "biblioteca.h", "catalogo.h", "fileiras.h", "perfil.h", "legenda.h",
     "perfil.txt",                   # #include e nome de arquivo
+    "dts-fonte-aberta.txt",         # video.c: marca de conversao aberta (queda por fonte), arquivo
+    "dts-fontes-queda.txt",         # video.c: fontes que derrubaram o app convertendo, arquivo
     "perfil-infantil.txt", "perfil-ajustes-travados.txt",  # profile state filenames, never UI
     "com.webos.media.client.nuvio", # id do cliente LS2
     "abrir", "buscar", "erro",      # nomes de operacao do bridge JS (video_tizen.c)

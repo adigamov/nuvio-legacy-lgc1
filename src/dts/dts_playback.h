@@ -28,6 +28,10 @@ DtsPlayback *dts_playback_start(const char *url, const char *headers,
                                const DtsTrack *selected, int ordinal, int count);
 void dts_playback_status(DtsPlayback *p, DtsPlaybackStatus *out);
 int dts_playback_event(DtsPlayback *p, char *json, size_t n);
+/* Info panel snapshot: CPU share of decode/encode, seconds fed ahead and the
+ * source reader's counters (requests, bytes, 429s, seeks served from RAM). */
+typedef struct { int cpu_pct; double ahead; DtsEngineMetrics rede; } DtsPlaybackInfo;
+void dts_playback_info(DtsPlayback *p, DtsPlaybackInfo *out);
 void dts_playback_pause(DtsPlayback *p, int paused);
 void dts_playback_volume(DtsPlayback *p, int percent);
 void dts_playback_seek(DtsPlayback *p, double seconds);

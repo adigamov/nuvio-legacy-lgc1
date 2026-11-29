@@ -42,6 +42,8 @@
 #include <time.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <stdarg.h>
+#include <sys/stat.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include <math.h>
@@ -69,6 +71,66 @@ static int dtsAbertasSemFechar(void) {
   free(t);
   return n;
 }
+// QUEDA LEMBRADA POR FONTE, e nao o desliga-geral (dono, 29/11: "nao desligue
+// mais a conversao"). Abrir a conversao grava a chave da fonte; fechar limpa.
+// Se o app morre no meio, na proxima vida a chave vira "esta fonte derruba o
+// app convertendo" e SO ela comeca pela faixa nativa (AP_ETAPA_NATIVA). A
+// conversao continua ligada para todo o resto. A chave e o nome do arquivo na
+// URL (o link do debrid muda a cada sessao; o nome do arquivo nao).
+#define DTS_FONTE_ABERTA "dts-fonte-aberta.txt"
+#define DTS_FONTES_QUEDA "dts-fontes-queda.txt"
+static unsigned dtsChaveFonte(const char *url) {
+  const char *ini = url ? url : "", *fim, *p;
+  unsigned h = 2166136261u;
+  fim = strchr(ini, '?'); if (!fim) fim = ini + strlen(ini);
+  for (p = fim; p > ini && p[-1] != '/'; p--) ;
+  if (fim - p < 6) p = ini;
+  for (; p < fim; p++) { h ^= (unsigned char)*p; h *= 16777619u; }
+  return h ? h : 1u;
+}
+// A MARCA SO VALE EM PRIMEIRO PLANO (dono, 29/11: "por que duas quedas?").
+// Desligar a TV, ir para a Home ou outro app tira o foco ANTES de o app morrer:
+// ali a marca sai (video_ciclo_primeiro_plano) e volta quando o app volta com
+// a conversao ainda aberta. Marca que sobra na abertura seguinte e, entao,
+// queda de verdade com a conversao rodando — uma basta.
+static int dtsMarcaPosta, apSegundoPlano;
+static void dtsFonteAbrir(const char *url) {
+  char b[24];
+  if (apSegundoPlano) return;
+  snprintf(b, sizeof b, "%08x\n", dtsChaveFonte(url));
+  dados_gravar(DTS_FONTE_ABERTA, b);
+  dtsMarcaPosta = 1;
+}
+static void dtsFonteFechar(void) { if (dtsMarcaPosta) dados_apagar(DTS_FONTE_ABERTA); dtsMarcaPosta = 0; }
+static int dtsFonteJaDerrubou(const char *url) {
+  static int migrado;
+  char chave[16], *l;
+  int achou;
+  if (!migrado) {
+    // So na primeira reproducao desta vida do app: uma marca aberta aqui so
+    // pode ser da vida anterior, que morreu convertendo.
+    char *t = dados_ler(DTS_FONTE_ABERTA);
+    migrado = 1;
+    if (t && t[0]) {
+      char *velha = dados_ler(DTS_FONTES_QUEDA), nova[24 * 40 + 24];
+      size_t n = velha ? strlen(velha) : 0;
+      const char *de = velha ? velha : "";
+      if (n > 24 * 39) de = velha + n - 24 * 39;   // as 40 mais recentes
+      snprintf(nova, sizeof nova, "%s%s", de, t);
+      dados_gravar(DTS_FONTES_QUEDA, nova);
+      printf("[dts] a conversao estava aberta quando o app fechou: fonte %.8s lembrada\n", t);
+      fflush(stdout);
+      free(velha);
+    }
+    free(t);
+    dados_apagar(DTS_FONTE_ABERTA);
+  }
+  snprintf(chave, sizeof chave, "%08x", dtsChaveFonte(url));
+  l = dados_ler(DTS_FONTES_QUEDA);
+  achou = l && strstr(l, chave) != NULL;
+  free(l);
+  return achou;
+}
 void video_dv_guard_reiniciar(void) {
   dtsMarcarAbertas(0);
   printf("[dv] guard reset: user toggle\n"); fflush(stdout);
@@ -76,6 +138,44 @@ void video_dv_guard_reiniciar(void) {
 
 static DtsPlayback *dtsSessao;
 static char dtsSaida[64];
+// A FAIXA DE AUDIO PELO ARQUIVO E A CADEIA DE RECUO DO DTS (dono, 29/11).
+// A TV da LG esconde da lista as faixas que nao toca (DTS): num arquivo com
+// dublagem AC-3 + ingles DTS a lista dela so tem a dublagem, e o app tocava a
+// dublagem sem nunca converter. O plano (apPlanejar) olha as faixas DO MKV,
+// escolhe a melhor no idioma (nativa DD+/Atmos > DD 5.1 > DTS convertido >
+// estereo) e, se for DTS, manda converter ESSA faixa. Falhou a conversao, a
+// etapa sobe: E-AC-3 5.1 -> AC-3 5.1 -> melhor nativa no idioma -> estereo ->
+// pedir outra fonte (video_audio_sem_idioma, app.c).
+#define AP_ETAPA_EAC3    0
+#define AP_ETAPA_AC3     1
+#define AP_ETAPA_NATIVA  2
+#define AP_ETAPA_ESTEREO 3
+#define AP_ETAPA_TROCAR  4
+static int apFeito, apFaixasTv;
+static int dtsMkvOrd = -1;
+static int dtsEtapa;
+static char dtsEtapaUrl[1024];
+static int audioSemIdioma, audioAceitarQualquer;
+static int apChuteSemEtiqueta = -1;   // faixa SEM idioma tomada como a do idioma original (apMelhor)
+static Uint32 apTratarAte;            // teto do "audio em tratamento" antes de a sonda voltar (20 s da carga)
+static unsigned apAvisoSeq, apAvisoVisto;   // caixa de avisos do audio (apAvisarTipo)
+static void apPlanejar(void);
+// Recomeco da MESMA conversao depois de erro de rede (bombearDts).
+#define DTS_REDE_TENTATIVAS 6
+static Uint32 dtsRedeEm;
+static int dtsRedeTent;
+static double dtsRedePos;
+static int dtsSucessoAvisado;
+static char mkvVideoCodec[32];   // CodecID da faixa de video do MKV (painel de Informacoes)
+static void apDescrever(int k, char *dst, size_t cap);
+static int dtsErroDeRede(const char *e) {
+  return e && (strstr(e, "Container read") || strstr(e, "Input/output") || strstr(e, "timed out") ||
+               strstr(e, "Connection") || strstr(e, "network") || strstr(e, "Network") ||
+               strstr(e, "Server returned") || strstr(e, "HTTP") ||
+               // "native playback stalled": sem dado por rede lenta/429 depois
+               // de um seek. Tenta a MESMA conversao antes de descer a cadeia.
+               strstr(e, "stalled"));
+}
 // DOLBY VISION IN MKV (Settings > Playback, experimental). The TV's own URI
 // player turns a Dolby Vision MKV into HDR10 (measured on an LG C9). The same
 // Starfish BUFFERSTREAM path used for DTS conversion, fed by our demux with the
@@ -392,11 +492,19 @@ void video_sondar_mkv_agora(void) {}
 int  video_audio_atual(void) { return SIM.audioAtual; }
 int  video_legenda_atual(void) { return SIM.nLeg ? SIM.legAtual : -1; }
 void video_escolher_audio(int i) { (void)i; }
+int  video_audio_sem_idioma(void) { return 0; }
+int  video_audio_em_tratamento(void) { return 0; }
+int  video_info_texto(char *dst, size_t cap) { if (dst && cap) dst[0] = 0; return 0; }
+int  video_aviso_audio_consumir(char *dst, int tam, int *final) { (void)dst; (void)tam; (void)final; return 0; }
+void video_ciclo_primeiro_plano(int sim) { (void)sim; }
+void video_audio_sem_idioma_limpar(void) {}
+void video_audio_aceitar_qualquer(int sim) { (void)sim; }
 void video_escolher_legenda(int i) { (void)i; }
 int  video_legenda_nativa(char *d, int t) { (void)t; if (d) d[0] = 0; return 0; }
 void video_legenda_externa(const char *u) { (void)u; }
 void video_legenda_estilo(const VideoLegendaEstilo *e) { (void)e; }
 void video_definir_mp4(int m) { (void)m; }
+int  video_fonte_mp4(void) { return 0; }
 void video_definir_reconexao(int sim) { (void)sim; }
 int  video_recarregar(void) { return 0; }
 int  video_reconectando(void) { return SIM.reconectando; }
@@ -1138,6 +1246,7 @@ static int eventoPayload(const char *p, unsigned minhaSessao) {
     }
     printf("[video] faixas: audio=%d legenda=%d atmos=%d\n", nAudio, nLeg, vidAtmos);
     fflush(stdout);
+    apFaixasTv = 1;
 
     if (dtsNativePending) {
       int match = -1, matches = 0;
@@ -2102,6 +2211,7 @@ static void *lerMkv(void *arg) {
   { int na = 0, achouVideo = 0;
     for (j = 0; j < n; j++) {
       if (fx[j].tipo == 1 && !achouVideo) {
+        snprintf(mkvVideoCodec, sizeof mkvVideoCodec, "%s", fx[j].codec);
         achouVideo = 1;
         dvMkvEl = fx[j].dvEl; dvMkvBl = fx[j].dvBl; dvMkvRpu = fx[j].dvRpu;
         dvMkvPerfil = fx[j].dvPerfil;
@@ -2336,6 +2446,21 @@ int  video_reconectando(void) {
 int video_tocar(const char *url) {
   dvRecuado = 0;
   dtsTentou = 0; dtsRevisao = 0; dtsSaida[0] = 0; dtsNativePending = 0; dtsEstado = 0;
+  apFeito = apFaixasTv = 0; dtsMkvOrd = -1; audioSemIdioma = 0; apChuteSemEtiqueta = -1;
+  dtsRedeEm = 0; dtsRedeTent = 0;
+  apTratarAte = SDL_GetTicks() + 20000u;
+  // A etapa da cadeia e DA FONTE: outra fonte recomeca do E-AC-3; a mesma
+  // (recarregada pela propria cadeia) segue de onde parou.
+  if (strcmp(dtsEtapaUrl, url ? url : "")) {
+    snprintf(dtsEtapaUrl, sizeof dtsEtapaUrl, "%s", url ? url : "");
+    // Fonte nova: aviso de audio que nao chegou a aparecer e de outra fonte.
+    apAvisoVisto = apAvisoSeq;
+    dtsEtapa = dtsFonteJaDerrubou(url) ? AP_ETAPA_NATIVA : AP_ETAPA_EAC3;
+    if (dtsEtapa == AP_ETAPA_NATIVA) {
+      printf("[dts] esta fonte ja fechou o app convertendo: comeca pela faixa nativa\n");
+      fflush(stdout);
+    }
+  }
   dtsHabilitado = dts_playback_enabled() && dtsLiberadoNestaTv();
   printf("[dts] fallback %s\n", dtsHabilitado ? "available" : "unavailable");
   dvSondado = dvMkvPerfil = dvAudios = 0; dtsModoDv = 0; dvAudioMkvOrd = -1; dvSegurar = 0;
@@ -2383,6 +2508,8 @@ void video_bombear(void) {
   ack_publicar();
   velBombear();
   mkvRetryBombear();
+  // De volta ao primeiro plano com a conversao ainda aberta: a marca volta.
+  if (dtsSessao && !dtsModoDv && !dtsMarcaPosta && !apSegundoPlano) dtsFonteAbrir(urlAtual);
   acbBindRecolher();
   if (ligado) acbConfigurarTipo(dtsSessao != NULL);
   if (dtsSessao) bombearDts();
@@ -2390,7 +2517,17 @@ void video_bombear(void) {
     dtsModoDv = 1;
     iniciarDts(-1);
   }
-  else if (dtsHabilitado && !dtsNativePending && !dtsTentou && !modoLoad && urlAtual[0]) {
+  // O PLANO DE AUDIO (apPlanejar): com as faixas do MKV e a lista da TV na mao,
+  // uma vez por carga. Arquivo com Dolby Vision fica com o caminho do DV, que
+  // escolhe o proprio audio.
+  else if (!apFeito && apFaixasTv && dvSondado && dvAudios > 0 && pronto && !dtsNativePending &&
+           !dtsTentou && !modoLoad && urlAtual[0] && !(dvHabilitado && dvMkvPerfil))
+    apPlanejar();
+  // O gatilho antigo (faixa DTS conhecida na lista da TV) so vale sem plano
+  // (fonte que nao e MKV) e nas etapas que ainda convertem.
+  else if (dtsHabilitado && !dtsNativePending && !dtsTentou && !modoLoad && urlAtual[0] && !apFeito &&
+           !(dvSondado && dvAudios > 0) &&
+           (dtsEtapa <= AP_ETAPA_AC3 || dtsEtapa == AP_ETAPA_ESTEREO)) {
     // SO COM FAIXA DTS CONHECIDA (teste na C9, 06/10): o erro 200 tambem vem
     // de TrueHD e de faixa ainda sem codec; o fallback derrubava a reproducao
     // nativa, que na 2.0.0 seguia. Sem a lista de faixas, espera ela chegar.
@@ -2475,8 +2612,11 @@ void video_bombear(void) {
     int antes = recon.tentativa;
     reconErroPend = 0;
     if (reconPermitida && urlAtual[0] && (reconIniciou || recon.tentativa) &&
+        // A POSICAO DO RECOMECO: uma recarga que caiu ANTES do loadCompleted
+        // ainda tem o alvo pendente em posAoCarregar — posSeg ali e 0 (a carga
+        // nova zerou) e a reconexao recomecava o filme do inicio (dono, 29/11).
         nv_recon_erro(&recon, reconErroRede, SDL_GetTicks(),
-                      recarregarPausa >= 0 ? posAoCarregar : posSeg)) {
+                      (recarregarPausa >= 0 || (!pronto && posAoCarregar > 1.0)) ? posAoCarregar : posSeg)) {
       if (!antes && recarregarPausa < 0) {
         reconAudio = audioAtual; reconLeg = legAtual;
         snprintf(reconLegUrl, sizeof reconLegUrl, "%s", legUrlAtual);
@@ -2853,6 +2993,7 @@ static void pararSessao(void) {
   if (tinhaDts) {
     dts_overlay_draw(NULL, 0, 0, 0, 0, 0, 0, 0, 0);
     dtsMarcarAbertas(0);   // fechou sem o app morrer
+    dtsFonteFechar();
     if (dtsEstado != VIDEO_DTS_FALHOU) dtsEstado = 0;
   }
   midia[0] = 0; tocando = pronto = 0; falhou = 0; audioNaoSup = 0;
@@ -2892,10 +3033,10 @@ static int dtsLiberadoNestaTv(void) {
   if (maior < 5) {
     printf("[dts] conversao desligada no webOS %d (crash no audio da LG na C9 4.10)\n", maior);
     v = 0;
-  } else if (abertas >= 2) {
-    printf("[dts] conversao desligada: o app morreu %d vezes com ela aberta\n", abertas);
-    v = 0;
   } else v = 1;
+  // Sem o desliga-geral de 2 quedas (dono, 29/11): a fonte que derrubou o app
+  // e lembrada sozinha (dtsFonteJaDerrubou) e comeca pela faixa nativa.
+  (void)abertas;
   fflush(stdout);
   return v;
 }
@@ -3012,13 +3153,264 @@ static int dvPronto(void) {
 // nunca tivesse sido tentado (video sem o audio recusado, o comportamento da
 // 2.0.0). dtsTentou continua 1, entao nao ha segunda tentativa nesta fonte.
 // Antes o player fechava (log da C9: "playback failed" e logo "saida").
+// ---------------------------------------------------------------------------
+// PLANO DE AUDIO PELO ARQUIVO (ver o bloco de AP_ETAPA_* no topo).
+//
+// O idioma desejado: o de audio dos Ajustes, se a pessoa escolheu; senao o
+// ORIGINAL do titulo (TMDB original_language, o japones de um anime); sem
+// nenhum dos dois, ingles.
+static const char *apIdiomaDesejado(void) {
+  const char *p = ling_audio();
+  if (p && p[0] && strcmp(p, "none")) return p;
+  p = ling_original();
+  return p && p[0] ? p : "en";
+}
+static int apTemPalavra(const char *nome, const char *w) {
+  size_t n = strlen(w);
+  const char *p;
+  for (p = nome; *p; p++)
+    if (!strncasecmp(p, w, n) && (p == nome || !isalpha((unsigned char)p[-1])) &&
+        !isalpha((unsigned char)p[n])) return 1;
+  return 0;
+}
+// Idioma da faixa k do MKV. A etiqueta, quando ha; sem ela (muito comum em
+// release com dublagem: "Original", "ENG"), o NOME da faixa. `soEtiqueta` = so
+// a etiqueta (o que o motor do DTS confere). "" = nao se sabe.
+static void apIdiomaMkv(int k, char *out, size_t cap, int soEtiqueta) {
+  const char *l = dvAudioIdioma[k], *nome = dvAudioNome[k];
+  out[0] = 0;
+  if (l[0] && strcmp(l, "-") && strcasecmp(l, "und") && strcasecmp(l, "mul") && strcasecmp(l, "zxx")) {
+    snprintf(out, cap, "%s", l); return;
+  }
+  if (soEtiqueta) return;
+  if (apTemPalavra(nome, "english") || apTemPalavra(nome, "eng") || apTemPalavra(nome, "en"))
+    snprintf(out, cap, "en");
+  else if (apTemPalavra(nome, "original") || apTemPalavra(nome, "orig") || dvAudios == 1) {
+    // "Original" e a faixa do idioma original; sem saber qual e, vale como a
+    // desejada (o caso tipico: release russa com o ingles como "Original").
+    const char *o = ling_original();
+    snprintf(out, cap, "%s", o && o[0] ? o : apIdiomaDesejado());
+  }
+}
+static int apEhDts(const char *c) { return !strncmp(c, "A_DTS", 5); }
+static int apTemAtmos(const char *nome) { return apTemPalavra(nome, "atmos"); }
+static int apEhTrueHd(const char *c) { return !strncmp(c, "A_TRUEHD", 8) || !strncmp(c, "A_MLP", 5); }
+// Nota da faixa k e se a TV a toca sozinha. -1 = nao serve nesta TV.
+// Atmos/DD+ > DD 5.1 > DTS convertido > estereo nativo; mais canais no empate.
+static int apNota(int k, int *nativa) {
+  const char *c = dvAudioCodec[k], *nome = dvAudioNome[k];
+  int ch = dvAudioCanais[k] > 0 ? dvAudioCanais[k] : 2;
+  if (ch > 8) ch = 8;
+  *nativa = 1;
+  if (apEhDts(c)) { *nativa = 0; return 450 + (strstr(c, "HD") || apTemPalavra(nome, "ma") ? 2 : 0); }
+  if (apEhTrueHd(c)) {
+    // TrueHD so quando a TV listou todas as faixas (nao escondeu nenhuma): o
+    // conversor nao a alimenta.
+    if (nAudio < dvAudios) { *nativa = 0; return -1; }
+    return 700 + ch;
+  }
+  if (!strncmp(c, "A_EAC3", 6)) return (apTemAtmos(nome) ? 660 : 600) + ch;
+  if (!strncmp(c, "A_AC3", 5)) return ch > 2 ? 500 + ch : 300 + ch;
+  return ch > 2 ? 480 + ch : 300 + ch;   // AAC, Opus, FLAC, PCM
+}
+// Indice NA LISTA DA TV da faixa nativa k do MKV: a TV lista o arquivo na
+// ordem, sem o que nao toca. -1 = a lista nao bate com o arquivo.
+static int apIndiceTv(int k) {
+  int j, idx = 0, tocaveis = 0, nat;
+  for (j = 0; j < dvAudios; j++) { apNota(j, &nat); if (nat) tocaveis++; }
+  if (tocaveis != nAudio) return -1;
+  for (j = 0; j < k; j++) { apNota(j, &nat); if (nat) idx++; }
+  return idx < nAudio ? idx : -1;
+}
+static void apDescrever(int k, char *dst, size_t cap) {
+  const char *c = dvAudioCodec[k];
+  int ch = dvAudioCanais[k];
+  char lg[8];
+  const char *fmt = apEhDts(c) ? "DTS" : apEhTrueHd(c) ? "TrueHD" :
+                    !strncmp(c, "A_EAC3", 6) ? (apTemAtmos(dvAudioNome[k]) ? "Dolby Atmos" : "Dolby Digital Plus") :
+                    !strncmp(c, "A_AC3", 5) ? "Dolby Digital" : !strncmp(c, "A_AAC", 5) ? "AAC" : "audio";
+  apIdiomaMkv(k, lg, sizeof lg, 0);
+  if (!lg[0] && k == apChuteSemEtiqueta)   // sem idioma no arquivo: o que o plano supos
+    snprintf(dst, cap, "%s (untagged, assumed original) %s%s", i18n(ling_nome(apIdiomaDesejado())), fmt,
+             ch >= 8 ? " 7.1" : ch >= 6 ? " 5.1" : ch == 2 ? " 2.0" : "");
+  else snprintf(dst, cap, "%s%s%s%s", lg[0] ? i18n(ling_nome(lg)) : "untagged", " ", fmt,
+                ch >= 8 ? " 7.1" : ch >= 6 ? " 5.1" : ch == 2 ? " 2.0" : "");
+}
+// OS AVISOS DO AUDIO (dono, 29/11: "passaram rapido demais ou nem vi"). Iam
+// direto para a ilha enquanto o cartao "Abrindo fonte" ainda estava na frente,
+// e o "Convertendo…" era trocado pelo "✓" meio segundo depois. Agora ficam
+// numa caixa que o player.c esvazia SO com o video tocando
+// (video_aviso_audio_consumir): o de PROGRESSO so aparece se nada mais novo
+// chegar em 2 s; o FINAL aparece por 8 s. Todos vao para o historico do
+// painel de Informacoes.
+#define AP_HIST 12
+static char apAvisoTxt[200];
+static int apAvisoProgresso;
+static Uint32 apAvisoEm;
+static char apHist[AP_HIST][160];
+static int apHistN;
+static void apAvisarTipo(const char *texto, int progresso) {
+  int p = (int)(posSeg > 0 ? posSeg : 0);
+  printf("[audio] aviso: %s\n", texto); fflush(stdout);
+  snprintf(apAvisoTxt, sizeof apAvisoTxt, "%s", texto);
+  apAvisoProgresso = progresso;
+  apAvisoEm = SDL_GetTicks();
+  apAvisoSeq++;
+  if (apHistN == AP_HIST) { memmove(apHist, apHist + 1, sizeof apHist[0] * (AP_HIST - 1)); apHistN--; }
+  snprintf(apHist[apHistN++], sizeof apHist[0], "%d:%02d:%02d  %s", p / 3600, p / 60 % 60, p % 60, texto);
+}
+int video_aviso_audio_consumir(char *dst, int tam, int *final) {
+  if (apAvisoSeq == apAvisoVisto || !dst || tam < 2) return 0;
+  if (apAvisoProgresso && SDL_GetTicks() - apAvisoEm < 2000u) return 0;   // espera o resultado
+  apAvisoVisto = apAvisoSeq;
+  snprintf(dst, (size_t)tam, "%s", apAvisoTxt);
+  if (final) *final = !apAvisoProgresso;
+  return 1;
+}
+static void apAvisar(const char *texto) {
+  // Progresso = passo intermediario ("Convertendo…", "tentando…"); o resto e
+  // resultado.
+  int progresso = strstr(texto, "\xe2\x80\xa6") || strstr(texto, "trying") || strstr(texto, "looking for");
+  apAvisarTipo(texto, progresso);
+}
+// A melhor faixa no idioma `lg`. `semDts` = so as nativas. -1 = nenhuma.
+// `semEtiqueta` = 1: so as faixas SEM idioma (nem etiqueta, nem nome que diga).
+static int apMelhorModo(const char *lg, int semDts, int semEtiqueta) {
+  int k, melhor = -1, nota = -1, nat;
+  for (k = 0; k < dvAudios; k++) {
+    char lk[8];
+    int n = apNota(k, &nat);
+    if (n < 0 || (semDts && !nat)) continue;
+    apIdiomaMkv(k, lk, sizeof lk, 0);
+    if (semEtiqueta ? lk[0] != 0 : (!lk[0] || !ling_casa(lk, lg))) continue;
+    if (n > nota) { nota = n; melhor = k; }
+  }
+  return melhor;
+}
+// A ORDEM (dono, 29/11): 1) faixa ETIQUETADA no idioma desejado; 2) faixa SEM
+// idioma = o idioma original do filme (o "Surround 5.1" sem etiqueta ao lado
+// da dublagem "fre" etiquetada: o ingles do filme); 3) ingles etiquetado,
+// quando o desejado e outro. Uma etiquetada no idioma SEMPRE ganha da chutada.
+static int apMelhor(const char *lg, int semDts) {
+  int k = apMelhorModo(lg, semDts, 0);
+  if (k < 0) {
+    k = apMelhorModo(lg, semDts, 1);
+    if (k >= 0) {
+      apChuteSemEtiqueta = k;
+      printf("[audio] plano: faixa %d sem idioma tomada como %s (idioma original)\n", k + 1, lg);
+      fflush(stdout);
+    }
+  }
+  return k;
+}
+static int iniciarDts(int stream);
+// Roda UMA vez por carga, com as faixas do MKV e a lista da TV na mao.
+static void apPlanejar(void) {
+  const char *lg = apIdiomaDesejado();
+  int k, nat;
+  char d[96], m[200];
+  apFeito = 1;
+  // Escolha feita a mao nesta reproducao (folha de faixas) manda.
+  { AudioCand c[NV_FAIXA_MAX]; int i, o = AUDIOESC_NADA;
+    for (i = 0; i < nAudio && i < NV_FAIXA_MAX; i++) {
+      c[i].idioma = faixaAudio[i].idioma; c[i].codec = faixaAudio[i].codec;
+      c[i].rotulo = faixaAudio[i].rotulo; c[i].canais = faixaAudio[i].canais;
+      c[i].dts = audioesc_dts_truehd(faixaAudio[i].codec, faixaAudio[i].rotulo); c[i].pode = 1;
+      c[i].numero = faixaAudio[i].numero;
+    }
+    // A escolha lembrada so manda quando a faixa EXISTE e toca nesta fonte
+    // (audioesc devolveu um indice da lista da TV, que so tem as tocaveis).
+    // Sem ela aqui, o plano segue — lembranca de outra fonte nao barra a
+    // conversao do DTS desta (revisao 29/11).
+    int kl = nAudio > 0 ? audioesc_escolher(c, nAudio < NV_FAIXA_MAX ? nAudio : NV_FAIXA_MAX, &o) : -1;
+    if (o == AUDIOESC_LEMBRADA && kl >= 0 && kl < nAudio) {
+      printf("[audio] plano: faixa escolhida a mao vale (faixa %d da TV)\n", kl + 1); fflush(stdout);
+      return;
+    }
+  }
+  apChuteSemEtiqueta = -1;
+  k = apMelhor(lg, dtsEtapa >= AP_ETAPA_NATIVA || !dtsHabilitado);
+  // Idioma original sem faixa: o ingles serve antes de trocar de fonte (so o
+  // etiquetado: a faixa sem idioma ja foi tomada como a do idioma original).
+  if (k < 0 && !ling_casa(lg, "en")) k = apMelhorModo("en", dtsEtapa >= AP_ETAPA_NATIVA || !dtsHabilitado, 0);
+  if (k < 0 && dtsEtapa == AP_ETAPA_NATIVA && dtsHabilitado) {
+    // Nenhuma nativa no idioma: a ultima conversao, em estereo.
+    k = apMelhor(lg, 0);
+    if (k < 0 && !ling_casa(lg, "en")) k = apMelhorModo("en", 0, 0);
+    if (k >= 0 && apEhDts(dvAudioCodec[k])) {
+      dtsEtapa = AP_ETAPA_ESTEREO;
+      apAvisar("No other playable track in your language: playing DTS as stereo");
+    }
+  }
+  printf("[audio] plano: idioma=%s etapa=%d escolha=%d de %d (tv %d faixas)\n", lg, dtsEtapa, k, dvAudios, nAudio);
+  fflush(stdout);
+  if (k < 0) {
+    if (audioAceitarQualquer) return;
+    // Nenhuma faixa tocavel no idioma nesta fonte: o app.c troca de fonte
+    // (so no automatico; fonte escolhida a mao fica, com o aviso).
+    audioSemIdioma = 1;
+    snprintf(m, sizeof m, "This source has no playable %s audio", i18n(ling_nome(lg)));
+    apAvisar(m);
+    return;
+  }
+  apDescrever(k, d, sizeof d);
+  if (apNota(k, &nat) >= 0 && nat) {
+    int t = apIndiceTv(k);
+    if (t >= 0 && t != audioAtual) {
+      printf("[audio] plano: faixa nativa %d do MKV = %d da TV (%s)\n", k + 1, t + 1, d); fflush(stdout);
+      video_escolher_audio(t);
+      snprintf(m, sizeof m, "Audio: %s", d);
+      apAvisar(m);
+    } else if (t < 0) { printf("[audio] plano: lista da TV nao bate com o MKV; fica a faixa atual\n"); fflush(stdout); }
+    if (dtsEtapa == AP_ETAPA_NATIVA) {
+      snprintf(m, sizeof m, "DTS conversion failed: playing %s instead", d);
+      apAvisar(m);
+    }
+    return;
+  }
+  // DTS: converter ESTA faixa.
+  dtsMkvOrd = k;
+  snprintf(m, sizeof m, "%s", dtsEtapa == AP_ETAPA_ESTEREO || !ajustes_dts_ac3() ? "Playing DTS as stereo…"
+                           : dtsEtapa == AP_ETAPA_AC3 ? "Converting DTS to Dolby Digital 5.1…"
+                           : "Converting DTS to Dolby Digital Plus 5.1…");
+  apAvisar(m);
+  dtsEstado = VIDEO_DTS_PREPARANDO;
+  iniciarDts(-1);
+}
+int  video_audio_sem_idioma(void) { return audioSemIdioma; }
+void video_audio_sem_idioma_limpar(void) { audioSemIdioma = 0; }
+void video_audio_aceitar_qualquer(int sim) { audioAceitarQualquer = sim ? 1 : 0; }
+
 static void dtsVoltarNativo(const char *motivo) {
   char lu[sizeof legUrlAtual];
   dtsEstado = VIDEO_DTS_FALHOU;
   printf("[dts] conversao falhou (%s): volta ao player nativo em %.1fs\n", motivo, posSeg);
   fflush(stdout);
+  dtsFonteFechar();
+  // A CADEIA: cada falha sobe uma etapa e o plano roda de novo na recarga.
+  if (!dtsModoDv) {
+    if (dtsEtapa == AP_ETAPA_EAC3 && ajustes_dts_ac3()) {
+      dtsEtapa = AP_ETAPA_AC3;
+      apAvisar(dts_engine_saida_efetiva() == DTS_SAIDA_EAC3
+               ? "Dolby Digital Plus conversion failed: trying Dolby Digital 5.1"
+               : "DTS 5.1 conversion failed: trying again");
+    } else if (dtsEtapa <= AP_ETAPA_AC3 && dvAudios > 0) {
+      dtsEtapa = AP_ETAPA_NATIVA;
+      apAvisar("DTS 5.1 conversion failed: looking for another track");
+    } else if (dtsEtapa <= AP_ETAPA_AC3) {
+      // Sem faixas do arquivo (nao e MKV): nao ha outra para escolher.
+      dtsEtapa = AP_ETAPA_ESTEREO;
+      apAvisar("DTS 5.1 conversion failed: playing DTS as stereo");
+    } else {
+      dtsEtapa = AP_ETAPA_TROCAR;
+      audioSemIdioma = !audioAceitarQualquer;
+      apAvisar("DTS conversion failed");
+    }
+    apFeito = apFaixasTv = 0; dtsMkvOrd = -1;
+  }
   snprintf(lu, sizeof lu, "%s", legUrlAtual);
   if (!recarregarMesmaFonte(posSeg, -1, -1, lu)) falhou = 1;
+  else if (!dtsModoDv && dtsEtapa < AP_ETAPA_TROCAR) dtsTentou = 0;
   ack_publicar();
 }
 // O caminho do DV nem chegou a abrir (plano MSE, conversor ausente): a mesma
@@ -3060,13 +3452,28 @@ static int iniciarDts(int stream) {
              !strcmp(dvAudioCodec[dvAudioMkvOrd], "A_EAC3") ? "eac3" : "ac3");
     ordinal = dvAudioMkvOrd; count = dvAudios; trocada = 1;
   }
+  // A FAIXA DTS QUE O PLANO ESCOLHEU NO MKV (apPlanejar). A lista da TV nao a
+  // tem (a LG esconde o DTS), entao ordinal e contagem sao os do ARQUIVO e o
+  // motor confere codec (dts) e idioma quando ha um.
+  if (!dtsModoDv && dtsMkvOrd >= 0 && dtsMkvOrd < dvAudios) {
+    char lg[8];
+    memset(&selected, 0, sizeof selected);
+    apIdiomaMkv(dtsMkvOrd, lg, sizeof lg, 1);
+    snprintf(selected.language, sizeof selected.language, "%s", lg);
+    snprintf(selected.codec, sizeof selected.codec, "dts");
+    ordinal = dtsMkvOrd; count = dvAudios; trocada = 1;
+  }
   dtsLegAntes = legAtual; dtsLegCount = nLeg;
   memset(&dtsLegFaixa, 0, sizeof dtsLegFaixa);
   if (video_legenda(legAtual)) dtsLegFaixa = *video_legenda(legAtual);
   snprintf(dtsLegUrlAntes, sizeof dtsLegUrlAntes, "%s", legUrlAtual);
   dtsTentou = 1;
+  dtsSucessoAvisado = 0;
   dvFonteAberta = 0;
   pararSessao();
+  // O bufferingStart do player da TV que sai agora nunca tera o End: o anel
+  // passa a seguir o conversor (fim de bombearDts).
+  bufferandoDesde = 0;
   posSeg = alvo; pausaPedida = paused;
   ack_publicar();
   dtsRevisao = 0; dtsFalhaLogada = 0;
@@ -3077,7 +3484,16 @@ static int iniciarDts(int stream) {
     return 0;
   }
   dtsMarcarAbertas(dtsAbertasSemFechar() + 1);
-  dts_engine_set_ac3(ajustes_dts_ac3());
+  if (!dtsModoDv) dtsFonteAbrir(urlAtual);
+  // A SAIDA DA ETAPA: "Converter DTS para 5.1" ligado tenta E-AC-3 (Dolby
+  // Digital Plus) 5.1, depois AC-3 5.1; a etapa do estereo (ou o ajuste em
+  // estereo) sai em AAC 2.0.
+  { int modo = !ajustes_dts_ac3() || dtsEtapa >= AP_ETAPA_NATIVA ? DTS_SAIDA_ESTEREO
+             : dtsEtapa == AP_ETAPA_AC3 ? DTS_SAIDA_AC3 : DTS_SAIDA_EAC3;
+    dts_engine_set_ac3(modo);
+    printf("[dts] saida pedida: %s (etapa %d)\n",
+           modo == DTS_SAIDA_EAC3 ? "E-AC-3 5.1" : modo == DTS_SAIDA_AC3 ? "AC-3 5.1" : "estereo", dtsEtapa);
+    fflush(stdout); }
   dts_engine_set_ahead_mib(cacheboost_backend_buffer_mb());   // #338: Settings > Buffer size
   dts_playback_next_dv(dtsModoDv);
   dts_playback_next_p7(ajustes_dv7());
@@ -3152,6 +3568,32 @@ static void bombearDts(void) {
       dtsModoDv = 0; dvHabilitado = 0;
       dtsVoltarNativo("dolby vision");
       dtsEstado = 0;
+      return;
+    }
+    // REDE NAO E CONVERSAO QUE FALHOU (dono, 29/11: seeks levaram o CDN ao
+    // 429 e a cadeia desceu do DD+ para o DD e recarregou a fonte do zero).
+    // Erro de leitura do arquivo: a MESMA conversao recomeca do mesmo ponto,
+    // depois de esperar 1-2-4-8-15 s. So erro de codec/pipeline desce a cadeia.
+    if (dtsErroDeRede(st.error) && dtsRedeTent < DTS_REDE_TENTATIVAS) {
+      Uint32 agora = SDL_GetTicks();
+      if (!dtsRedeEm) {
+        static const unsigned ESPERA[DTS_REDE_TENTATIVAS] = { 1000, 2000, 4000, 8000, 15000, 15000 };
+        dtsRedeEm = agora + ESPERA[dtsRedeTent];
+        if (!dtsRedeEm) dtsRedeEm = 1;
+        dtsRedePos = posSeg;
+        if (!bufferandoDesde) bufferandoDesde = agora ? agora : 1;   // o anel: esperando a rede
+        printf("[dts] leitura falhou (%s): mesma conversao recomeca em %u ms do %.1fs (tentativa %d)\n",
+               st.error, ESPERA[dtsRedeTent], dtsRedePos, dtsRedeTent + 1);
+        fflush(stdout);
+        dtsRedeTent++;
+      } else if ((int)(agora - dtsRedeEm) >= 0) {
+        dtsRedeEm = 0; dtsFalhaLogada = 0;
+        bufferandoDesde = 0;   // cada recomeco conta de novo (o vigia de 30 s do app.c)
+        posSeg = dtsRedePos;
+        dtsTentou = 0;
+        dtsEstado = VIDEO_DTS_PREPARANDO;
+        iniciarDts(-1);
+      }
       return;
     }
     dtsVoltarNativo("converter");
@@ -3240,8 +3682,21 @@ static void bombearDts(void) {
     /* Converted only when the source track is DTS; on the Dolby Vision path
      * AC-3/E-AC-3 pass through untouched and there is nothing to label. */
     if (!dtsModoDv || (audioAtual >= 0 && audioAtual < nAudio && !strcmp(faixaAudio[audioAtual].codec, "dts"))) {
-      snprintf(dtsSaida, sizeof dtsSaida, "%s", !strcmp(st.info.audio_codec, "ac3") ? "DTS → AC3 5.1" : "DTS → AAC Stereo");
+      snprintf(dtsSaida, sizeof dtsSaida, "%s",
+               !strcmp(st.info.audio_codec, "eac3") ? "DTS → Dolby Digital Plus 5.1"
+               : !strcmp(st.info.audio_codec, "ac3") ? "DTS → Dolby Digital 5.1" : "DTS → Stereo (AAC)");
       dtsEstado = VIDEO_DTS_CONVERTIDO;
+      // O SUCESSO NA TELA (dono, 29/11): uma vez por conversao aberta.
+      if (!dtsModoDv && !dtsSucessoAvisado) {
+        char m[160], de[96] = "DTS";
+        dtsSucessoAvisado = 1;
+        if (dtsMkvOrd >= 0 && dtsMkvOrd < dvAudios) apDescrever(dtsMkvOrd, de, sizeof de);
+        snprintf(m, sizeof m, "\xe2\x9c\x93 %s converted to %s%s", de,
+                 !strcmp(st.info.audio_codec, "eac3") ? "Dolby Digital Plus 5.1"
+                 : !strcmp(st.info.audio_codec, "ac3") ? "Dolby Digital 5.1" : "stereo",
+                 dtsEtapa == AP_ETAPA_AC3 && ajustes_dts_ac3() ? " (Dolby Digital Plus wasn't accepted)" : "");
+        apAvisar(m);
+      }
     } else { dtsSaida[0] = 0; dtsEstado = 0; }
     if (expWin[0]) expJanelaAplicar();
     protegerScreensaver();
@@ -3250,6 +3705,17 @@ static void bombearDts(void) {
   sincronizarPlanoDts(&st);
   while (dts_playback_event(dtsSessao, event, sizeof event))
     if (!logDtsStage(event)) eventoPayload(event, sessao);
+  // O ANEL DE CARREGANDO NA CONVERSAO (dono, 29/11: "o circulo nunca sumiu").
+  // O bufferingStart era do player da TV, descarregado 33 ms depois; o
+  // bufferingEnd nunca chegou. Convertendo, quem diz se falta dado e o proprio
+  // conversor: menos de 0,25 s pronto a frente, sem pausa = esperando.
+  if (st.prepared && !st.failed && !pausaPedida) {
+    int falta = st.buffered_until > 0.0 ? st.buffered_until - posSeg < 0.25 && !st.eof : 0;
+    if (falta && !bufferandoDesde) bufferandoDesde = SDL_GetTicks() ? SDL_GetTicks() : 1;
+    else if (!falta) bufferandoDesde = 0;
+    // Saudavel por 30 s depois de um recomeco por rede: a contagem zera.
+    if (dtsRedeTent && posSeg > dtsRedePos + 30.0) dtsRedeTent = 0;
+  } else if (pausaPedida) bufferandoDesde = 0;
 }
 
 void video_pausar(int pausado) {
@@ -3642,7 +4108,186 @@ int    video_ativo(void)    { return midia[0] != 0; }
 int    video_falhou(void)   { return falhou; }
 const char *video_erro_texto(void) { return erroTexto; }
 int    video_decoder_anunciou(void) { return viuVideo; }
-int    video_audio_nao_suportado(void) { return audioNaoSup; }
+// O ERRO 200 DA TV (faixa que ela nao toca) so vira aviso quando o app NAO
+// esta cuidando do audio (dono, 29/11: o aviso cobria os do plano). Cuidando =
+// a sonda do MKV ainda vai voltar, o plano roda/rodou e achou caminho, ou a
+// conversao esta aberta/recomecando. Fim de cadeia sem audio no idioma: avisa.
+static int audioEmTratamento(void) {
+  if (dtsSessao || dtsRedeEm || dtsEstado == VIDEO_DTS_PREPARANDO || dtsEstado == VIDEO_DTS_CONVERTIDO) return 1;
+  if (audioSemIdioma || dtsEtapa >= AP_ETAPA_TROCAR) return 0;
+  // A sonda ainda vai dizer as faixas — SO se ela de fato esta agendada ou
+  // rodando. Canal ao vivo (modoLoad), HLS e MP4 nao tem sonda: ali o aviso
+  // da TV vale como antes (revisao 29/11).
+  // O erro 200 chega ANTES de a sonda ser agendada: o MKV fica "em tratamento"
+  // ate ela voltar/desistir, com teto de 20 s da carga (apTratarAte).
+  if (!dvSondado) {
+    int semSonda = fonteMp4 || modoLoad || nv_url_e_mp4(urlAtual) || strstr(urlAtual, ".m3u8") ||
+                   mkvNaoMkv || mkvRetry.desistiu;
+    return !semSonda && (mkvPendente || fioMkvVivo || mkvRetryEm || (int)(apTratarAte - SDL_GetTicks()) > 0);
+  }
+  return dvAudios > 0;   // o plano decide pelas faixas do arquivo
+}
+int    video_audio_nao_suportado(void) { return audioNaoSup && !audioEmTratamento(); }
+int    video_audio_em_tratamento(void) { return audioEmTratamento(); }
+
+// FORA DE PRIMEIRO PLANO: tira a marca de conversao aberta e registra QUANTO
+// tempo o app ficou sem foco (dono, 29/11: falas sumiam 16-34 s sem nada na
+// tela). Perguntar ao webOS quem esta na frente nao e permitido a app de
+// desenvolvedor ("Not permitted to send to com.webos.applicationManager").
+static Uint32 focoPerdidoEm;
+// PISTA DO LADRAO DE FOCO: o webOS nao diz quem tomou o foco, mas o tamanho e
+// a hora dos logs do sistema em /tmp sao legiveis mesmo quando o conteudo nao
+// e (voice.log e so do root). O log que cresce na hora da perda aponta o
+// servico. Sem conteudo, sem dado pessoal: nome, bytes e segundos.
+static void focoLogsSistema(const char *quando) {
+  static const char *const A[] = { "voice", "alexa_sdk", "DMRplus", "DMCplus", "DMCplus_asm",
+                                   "upnp", "whitelist", "kadp_logm" };
+  char b[600];
+  size_t o = 0;
+  time_t agora = time(NULL);
+  unsigned i;
+  for (i = 0; i < sizeof A / sizeof *A && o + 60 < sizeof b; i++) {
+    char p[64]; struct stat st;
+    snprintf(p, sizeof p, "/tmp/%s.log", A[i]);
+    if (stat(p, &st) == 0)
+      o += (size_t)snprintf(b + o, sizeof b - o, " %s=%lldB/%lds", A[i], (long long)st.st_size,
+                            (long)(agora - st.st_mtime));
+  }
+  b[o] = 0;
+  printf("[ciclo] logs do sistema (%s; bytes/segundos desde a ultima escrita):%s\n", quando, o ? b : " none");
+  fflush(stdout);
+}
+void video_ciclo_primeiro_plano(int sim) {
+  if (!sim) {
+    if (apSegundoPlano) return;
+    apSegundoPlano = 1;
+    focoPerdidoEm = SDL_GetTicks();
+    if (!focoPerdidoEm) focoPerdidoEm = 1;
+    printf("[ciclo] foco perdido em %.1fs do video (tocando=%d)\n", posSeg, tocando);
+    fflush(stdout);
+    focoLogsSistema("perda");
+    if (dtsMarcaPosta) {
+      dtsFonteFechar();
+      printf("[dts] fora de primeiro plano: marca de conversao aberta retirada\n"); fflush(stdout);
+    }
+  } else if (apSegundoPlano) {
+    apSegundoPlano = 0;
+    if (focoPerdidoEm) {
+      printf("[ciclo] foco voltou depois de %.1f s (video em %.1fs)\n",
+             (SDL_GetTicks() - focoPerdidoEm) / 1000.0, posSeg);
+      fflush(stdout);
+      focoLogsSistema("volta");
+    }
+    focoPerdidoEm = 0;
+  }
+}
+
+// PAINEL DE INFORMACOES DO PLAYER (dono, 29/11): o que o video.c sabe, em
+// linhas. "#Titulo" abre secao; "Rotulo\tValor" e uma linha. Sem URL, sem chave.
+static void infoAnexar(char *dst, size_t cap, size_t *o, const char *fmt, ...) {
+  va_list ap;
+  int n;
+  if (*o + 2 >= cap) return;
+  va_start(ap, fmt);
+  n = vsnprintf(dst + *o, cap - *o, fmt, ap);
+  va_end(ap);
+  if (n > 0) *o += (size_t)n < cap - *o ? (size_t)n : cap - *o - 1;
+}
+static const char *infoCodecVideo(const char *c) {
+  if (!c || !c[0]) return "?";
+  if (strstr(c, "AVC")) return "H.264 (AVC)";
+  if (strstr(c, "HEVC")) return "H.265 (HEVC)";
+  if (strstr(c, "AV1")) return "AV1";
+  if (strstr(c, "VP9")) return "VP9";
+  return c;
+}
+static const char *infoEtapa(int e) {
+  switch (e) {
+    case AP_ETAPA_EAC3: return "1 · Dolby Digital Plus 5.1";
+    case AP_ETAPA_AC3: return "2 · Dolby Digital 5.1";
+    case AP_ETAPA_NATIVA: return "3 · native track in your language";
+    case AP_ETAPA_ESTEREO: return "4 · stereo";
+    default: return "5 · try another source";
+  }
+}
+int video_info_texto(char *dst, size_t cap) {
+  size_t o = 0;
+  int k, nat;
+  if (!dst || cap < 2) return 0;
+  dst[0] = 0;
+  // VIDEO
+  infoAnexar(dst, cap, &o, "#Video\n");
+  infoAnexar(dst, cap, &o, "Played by\t%s\n",
+             dtsSessao ? (dtsModoDv ? "App pipeline (Dolby Vision path)" : "App pipeline (DTS conversion)") : "TV player");
+  infoAnexar(dst, cap, &o, "Codec\t%s\n", infoCodecVideo(mkvVideoCodec));
+  infoAnexar(dst, cap, &o, "Resolution\t%dx%d @ %d fps\n", vidW, vidH, vidTaxa);
+  infoAnexar(dst, cap, &o, "HDR\t%s%s\n", vidHdr[0] ? vidHdr : "none",
+             dvMkvPerfil ? "  (file has Dolby Vision)" : "");
+  infoAnexar(dst, cap, &o, "Container\t%s\n", fonteMp4 ? "MP4" : dvSondado && !mkvNaoMkv ? "Matroska (MKV)" : "?");
+  // AUDIO
+  infoAnexar(dst, cap, &o, "#Audio\n");
+  infoAnexar(dst, cap, &o, "Wanted language\t%s\n", i18n(ling_nome(apIdiomaDesejado())));
+  if (audioAtual >= 0 && audioAtual < nAudio)
+    infoAnexar(dst, cap, &o, "TV is playing\ttrack %d of %d: %s %s %dch\n", audioAtual + 1, nAudio,
+               faixaAudio[audioAtual].idioma[0] ? faixaAudio[audioAtual].idioma : "?",
+               faixaAudio[audioAtual].codec[0] ? faixaAudio[audioAtual].codec : "?", faixaAudio[audioAtual].canais);
+  for (k = 0; k < dvAudios; k++) {
+    char d[96];
+    int n = apNota(k, &nat);
+    apDescrever(k, d, sizeof d);
+    infoAnexar(dst, cap, &o, "File track %d\t%s%s%s — %s%s\n", k + 1, d,
+               dvAudioNome[k][0] ? " · " : "", dvAudioNome[k],
+               n < 0 ? "not usable here" : nat ? "TV plays it" : "needs conversion",
+               k == dtsMkvOrd ? "  ◀ converting" : "");
+  }
+  if (!dvAudios) infoAnexar(dst, cap, &o, "File tracks\t%s\n", dvSondado ? "not a Matroska file" : "reading…");
+  infoAnexar(dst, cap, &o, "Audio plan\t%s\n", !apFeito ? "waiting for the file's track list"
+             : audioSemIdioma ? "no playable track in your language here" : "done");
+  // CONVERSAO
+  infoAnexar(dst, cap, &o, "#Conversion\n");
+  { const char *est = dtsEstado == VIDEO_DTS_CONVERTIDO ? "converting" : dtsEstado == VIDEO_DTS_PREPARANDO ? "starting"
+                    : dtsEstado == VIDEO_DTS_FALHOU ? "failed" : dtsEstado == VIDEO_DTS_NATIVO ? "TV decodes DTS" : "off";
+    infoAnexar(dst, cap, &o, "State\t%s%s\n", est, dtsHabilitado ? "" : " (converter not available on this TV)"); }
+  if (dtsMkvOrd >= 0 && dtsMkvOrd < dvAudios) {
+    char d[96]; apDescrever(dtsMkvOrd, d, sizeof d);
+    infoAnexar(dst, cap, &o, "Input\t%s (%s)\n", d, dvAudioCodec[dtsMkvOrd]);
+  }
+  if (dtsSaida[0]) {
+    int s = dts_engine_saida_efetiva();
+    infoAnexar(dst, cap, &o, "Output\t%s · %s\n", dtsSaida,
+               s == DTS_SAIDA_EAC3 ? "E-AC-3 1024 kbps" : s == DTS_SAIDA_AC3 ? "AC-3 640 kbps" : "AAC 192 kbps");
+  }
+  infoAnexar(dst, cap, &o, "Fallback step\t%s\n", infoEtapa(dtsEtapa));
+  if (dtsSessao) {
+    DtsPlaybackInfo pi;
+    dts_playback_info(dtsSessao, &pi);
+    infoAnexar(dst, cap, &o, "CPU (decode+encode)\t%d%%\n", pi.cpu_pct);
+    infoAnexar(dst, cap, &o, "Fed ahead\t%.1f s\n", pi.ahead);
+    infoAnexar(dst, cap, &o, "Source reads\t%llu requests · %.1f MB\n",
+               (unsigned long long)pi.rede.range_requests, pi.rede.range_bytes / 1048576.0);
+    infoAnexar(dst, cap, &o, "Rate limited (429)\t%llu\n", (unsigned long long)pi.rede.range_429);
+    infoAnexar(dst, cap, &o, "Seeks served from RAM\t%llu\n", (unsigned long long)pi.rede.range_reuse);
+  }
+  infoAnexar(dst, cap, &o, "Restarts after network errors\t%d%s\n", dtsRedeTent, dtsRedeEm ? " (waiting to retry)" : "");
+  // O HISTORICO DO AUDIO: todo aviso, com a posicao do filme em que saiu.
+  if (apHistN) {
+    int h;
+    infoAnexar(dst, cap, &o, "#Audio history\n");
+    for (h = apHistN - 1; h >= 0; h--) infoAnexar(dst, cap, &o, "%s\n", apHist[h]);
+  }
+  // REDE
+  { VideoStats vs;
+    video_estatisticas(&vs);
+    infoAnexar(dst, cap, &o, "#Network\n");
+    if (vs.host[0]) infoAnexar(dst, cap, &o, "Server\t%s\n", vs.host);
+    if (vs.bufferSeg >= 0) infoAnexar(dst, cap, &o, "Buffer ahead\t%.1f s\n", vs.bufferSeg);
+    if (vs.conexoes >= 0) infoAnexar(dst, cap, &o, "Connections\t%d\n", vs.conexoes);
+    if (vs.bytes >= 0) infoAnexar(dst, cap, &o, "Downloaded\t%.1f MB\n", vs.bytes / 1048576.0);
+    infoAnexar(dst, cap, &o, "Buffering now\t%s\n", video_bufferando_ms() ? "yes" : "no");
+    if (recon.tentativa) infoAnexar(dst, cap, &o, "Reconnects\t%d\n", recon.tentativa);
+  }
+  return (int)o;
+}
 int    video_seek_desistiu(void) { return seekRetry.desistiu; }
 int    video_terminou(void) { return terminou; }
 int    video_conflito_recurso(void) { return 0; }
@@ -3873,6 +4518,8 @@ void video_legenda_estilo(const VideoLegendaEstilo *e) {
 }
 
 void video_definir_mp4(int ehMp4) { fonteMp4 = ehMp4; }
+// mp4leg: a faixa de texto de um MP4 vai ao overlay do app (a TV lista e nao desenha).
+int video_fonte_mp4(void) { return urlAtual[0] && (fonteMp4 || nv_url_e_mp4(urlAtual)); }
 
 void video_legenda_externa(const char *url) {
   char b[1400], reconhecivel[1024];

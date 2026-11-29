@@ -1464,7 +1464,8 @@ static void proxMemLimpar(void) {
 }
 
 // Os GETs de "a seguir" sao so espera de rede: mais fios que o enfeite.
-#define TK_FIOS_PROX 6
+#define TK_FIOS_PROX 3
+#define TK_PROX_CONSULTAS 25
 
 static void *fioProximo(void *x) {
   FilaProx *fila = x;
@@ -1539,7 +1540,26 @@ static void consultarProximos(TarefaProx *v, int n, const TkUltimo *ultimo,
 // corpo de ~1 KB, e o ciclo da descoberta roda a cada 5 min. O que a pessoa
 // marca nesta TV ja entrou no historico na hora (ctxmenu/app), sem esperar.
 //
-typedef struct { char (*ids)[24]; size_t n, cap; } FilmesVistos;
+typedef struct { char (*ids)[24]; long long *quando; size_t n, cap; } FilmesVistos;
+
+// QUANDO cada filme foi visto pela ultima vez (last_watched_at), para o
+// "Continuar assistindo" seguir a regra do app oficial: um filme pausado cujo
+// historico do Trakt tem uma reproducao DEPOIS da pausa saiu da fileira (o
+// oficial junta historico e playback e fica com o evento mais recente da obra).
+// Publicado inteiro a cada leitura completa; sobrevive a leitura pulada por
+// last_activities igual.
+static struct { char id[24]; long long ms; } *filmeQuando;
+static size_t nFilmeQuando;
+static pthread_mutex_t filmeQuandoTrava = PTHREAD_MUTEX_INITIALIZER;
+static long long filmeVistoQuando(const char *imdb) {
+  long long ms = 0;
+  pthread_mutex_lock(&filmeQuandoTrava);
+  for (size_t i = 0; i < nFilmeQuando; i++)
+    if (!strcmp(filmeQuando[i].id, imdb)) { ms = filmeQuando[i].ms; break; }
+  pthread_mutex_unlock(&filmeQuandoTrava);
+  return ms;
+}
+long long trakt_filme_visto_ms(const char *imdb) { return imdb && *imdb ? filmeVistoQuando(imdb) : 0; }
 
 static const char *filmesPula(const char *p) {
   while (*p && (unsigned char)*p <= ' ') p++;
@@ -1568,16 +1588,20 @@ static const char *filmesObjetoFim(const char *p) {
   return NULL;
 }
 
-static int filmesAdicionar(FilmesVistos *v, const char *id) {
+static int filmesAdicionar(FilmesVistos *v, const char *id, long long quando) {
   if (v->n >= INT_MAX) return 0;
   if (v->n == v->cap) {
     size_t cap = v->cap ? v->cap * 2 : 256;
-    void *novo;
+    void *novo, *novoQ;
     if (cap < v->cap || cap > SIZE_MAX / sizeof *v->ids) return 0;
     novo = realloc(v->ids, cap * sizeof *v->ids);
     if (!novo) return 0;
-    v->ids = novo; v->cap = cap;
+    v->ids = novo;
+    novoQ = realloc(v->quando, cap * sizeof *v->quando);
+    if (!novoQ) return 0;
+    v->quando = novoQ; v->cap = cap;
   }
+  v->quando[v->n] = quando;
   snprintf(v->ids[v->n++], sizeof *v->ids, "%s", id);
   return 1;
 }
@@ -1594,6 +1618,7 @@ static int filmesLerPagina(const char *corpo, FilmesVistos *v) {
   while (*p != ']') {
     const char *f, *obj;
     char id[24] = "";
+    char visto[40] = "";
     if (*p != '{' || objetos == INT_MAX) return -1;
     f = filmesObjetoFim(p);
     if (!f) return -1;
@@ -1605,7 +1630,9 @@ static int filmesLerPagina(const char *corpo, FilmesVistos *v) {
         if (*o == '{') js_texto(o, filmesObjetoFim(o), "imdb", id, sizeof id);
       }
     }
-    if (id[0] && !filmesAdicionar(v, id)) return -1;
+    // last_watched_at e do objeto de topo (antes do bloco "movie").
+    js_texto(p, obj && obj < f ? obj : f, "last_watched_at", visto, sizeof visto);
+    if (id[0] && !filmesAdicionar(v, id, visto[0] ? js_ms_iso(visto) : 0)) return -1;
     objetos++;
     p = filmesPula(f);
     if (*p == ']') break;
@@ -1623,6 +1650,19 @@ static int filmesAplicar(const FilmesVistos *v, HistoricoPedido pedido) {
   for (size_t i = 0; atual && i < v->n; i++)
     atual = cat_historico_definir_se_geracao(v->ids[i], "movie", 1, pedido.mapa);
   pedidoDestravar();
+  if (atual) {
+    // Publica o mapa de "quando foi visto" (Continuar assistindo, trakt_continuar).
+    void *tab = v->n ? malloc(v->n * sizeof *filmeQuando) : NULL;
+    if (tab || !v->n) {
+      for (size_t i = 0; i < v->n; i++) {
+        snprintf(((typeof(filmeQuando))tab)[i].id, sizeof filmeQuando->id, "%s", v->ids[i]);
+        ((typeof(filmeQuando))tab)[i].ms = v->quando ? v->quando[i] : 0;
+      }
+      pthread_mutex_lock(&filmeQuandoTrava);
+      free(filmeQuando); filmeQuando = tab; nFilmeQuando = v->n;
+      pthread_mutex_unlock(&filmeQuandoTrava);
+    }
+  }
   if (atual && v->n) {
     printf("[visto] marcado por trakt-importacao pos=0 dur=0 assistido=0s n=%zu filmes (sem reproducao local)\n", v->n);
     fflush(stdout);
@@ -1635,7 +1675,7 @@ int trakt_ler_filmes_vistos(const char *corpo) {
   HistoricoPedido pedido = historicoPedido();
   int n = filmesLerPagina(corpo, &v);
   if (n >= 0) { if (filmesAplicar(&v, pedido)) n = (int)v.n; else n = -1; }
-  free(v.ids);
+  free(v.ids); free(v.quando);
   return n;
 }
 
@@ -1682,7 +1722,7 @@ static void carregarFilmesVistos(const char *const *cab, HistoricoPedido pedido)
     printf("[trakt] filmes vistos: %d (%d pagina(s))\n", (int)v.n, pagina);
   } else printf("[trakt] filmes vistos: falhou na pagina %d; mapa anterior mantido\n", pagina);
   fflush(stdout);
-  free(v.ids);
+  free(v.ids); free(v.quando);
 }
 
 static _Atomic int continuarFalhou;
@@ -1782,6 +1822,14 @@ int trakt_continuar(CatItem *saida, int max) {
   // A prova de conclusao precisa estar pronta antes de consumir vagas de playback.
   if (hist) pthread_join(fioHist, NULL);
   else carregarHistoricoTudo(cab, pedido, &ultLocal, &nUltLocal, &capUltLocal);
+  // Filmes vistos tambem antes do laco: um filme pausado e depois visto ate o
+  // fim (historico mais novo que a pausa) sai da fileira, como no app oficial.
+  if (filmes) { pthread_join(fioFilmes, NULL); filmes = 0; }
+  else carregarFilmesVistos(cab, pedido);
+  // JANELA DE 60 DIAS, a mesma do app oficial
+  // (TRAKT_DEFAULT_CONTINUE_WATCHING_DAYS_CAP): pausas e "a seguir" mais velhos
+  // que isso nao entram no "Continuar assistindo".
+  const long long corteMs = (long long)time(NULL) * 1000LL - 60LL * 24 * 3600 * 1000;
   if (!historicoPedidoAtual(pedido)) {
     free(corpo); free(ultLocal); if (filmes) pthread_join(fioFilmes, NULL); return 0;
   }
@@ -1844,6 +1892,11 @@ int trakt_continuar(CatItem *saida, int max) {
           ((d->tvdbEp > 0 && ultLocal[u].tvdbEp > 0) ? d->tvdbEp == ultLocal[u].tvdbEp :
            (ultLocal[u].temporada == d->temporada && ultLocal[u].episodio == d->episodio));
       if (serie && concluiu) { p = js_prox(f); continue; }
+      if (!serie && filmeVistoQuando(imdb) > d->retomadoMs) {
+        printf("[trakt] continuar: %s visto depois da pausa; fora\n", imdb);
+        p = js_prox(f); continue;
+      }
+      if (d->retomadoMs > 0 && d->retomadoMs < corteMs) { p = js_prox(f); continue; }
       // O ID DO REGISTRO DE PLAYBACK, guardado aqui e em lugar nenhum mais.
       //
       // O Trakt remove um item da barra de retomada por DELETE
@@ -1877,7 +1930,6 @@ int trakt_continuar(CatItem *saida, int max) {
   free(corpo);
   // Os filmes vistos seguem rodando durante os GETs de "a seguir" e do enfeite
   // abaixo; so sao esperados no fim, antes de a fileira sair.
-  if (!filmes) carregarFilmesVistos(cab, pedido);
   printf("[trakt] historico: %d serie(s) com ultimo episodio visto\n", nUltLocal);
   // Up Next uses Trakt next_episode when available. Only history guesses
   // need episode validation during metadata enrichment.
@@ -1891,10 +1943,27 @@ int trakt_continuar(CatItem *saida, int max) {
       if (pedidoTravar(pedido)) { continuarFalhou = 1; pedidoDestravar(); }
       return 0;
     }
+    // Limiar: o instante da TK_PROX_CONSULTAS-esima serie mais recente.
+    long long limiarProx = LLONG_MIN;
+    if (nUltLocal > TK_PROX_CONSULTAS) {
+      long long top[TK_PROX_CONSULTAS]; int nt = 0;
+      for (u = 0; u < nUltLocal; u++) {
+        long long q = ultLocal[u].quandoMs; int a;
+        if (nt < TK_PROX_CONSULTAS) { for (a = nt++; a > 0 && top[a-1] < q; a--) top[a] = top[a-1]; top[a] = q; }
+        else if (q > top[nt-1]) { for (a = nt-1; a > 0 && top[a-1] < q; a--) top[a] = top[a-1]; top[a] = q; }
+      }
+      limiarProx = top[nt-1];
+    }
     // Sem o toggle "Proximo episodio" o GET ainda sai: e ele que da o selo.
     for (u = 0; u < nUltLocal; u++) {
       tarDe[u] = -1;
       if (ultLocal[u].temporada == 0 || ultLocal[u].episodio <= 0 || strncmp(ultLocal[u].imdb, "tt", 2)) continue;
+      // Fora da janela de 60 dias nao vira "a seguir": nao gasta um GET por
+      // serie antiga (ate 64 por abertura; ajuda a nao levar 429).
+      if (ultLocal[u].quandoMs > 0 && ultLocal[u].quandoMs < corteMs) continue;
+      // So as series mais recentes: o Trakt limita os pedidos (429) e a
+      // fileira nao mostra mais que isso.
+      if (ultLocal[u].quandoMs < limiarProx || nTar >= TK_PROX_CONSULTAS) continue;
       tar[nTar].u = u; tar[nTar].estado = -1; tar[nTar].t = tar[nTar].e = 0;
       tarDe[u] = nTar++;
     }
@@ -1904,6 +1973,8 @@ int trakt_continuar(CatItem *saida, int max) {
       int proxTvdb = 0;
       size_t L = strlen(ultLocal[u].imdb);
       if (ultLocal[u].temporada == 0 || ultLocal[u].episodio <= 0) continue;
+      if (ultLocal[u].quandoMs > 0 && ultLocal[u].quandoMs < corteMs) continue;
+      if (ultLocal[u].quandoMs < limiarProx) continue;
       for (k = 0; k < n; k++)
         if (!strncmp(saida[k].imdb, ultLocal[u].imdb, L) &&
             (saida[k].imdb[L] == 0 || saida[k].imdb[L] == ':')) { ja = 1; break; }

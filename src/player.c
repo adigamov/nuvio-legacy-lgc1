@@ -104,6 +104,7 @@ extern int trakt_scrobble_alvo(int, const TraktScrobbleAlvo *, double, double,
 #include "imgsub.h"
 #include "assrender.h"
 #include "mkvass.h"
+#include "mp4leg.h"
 #include "relogio.h"
 #include "intro.h"
 #include "proximo.h"
@@ -128,6 +129,7 @@ extern int trakt_scrobble_alvo(int, const TraktScrobbleAlvo *, double, double,
 #include "xtream.h"
 #include "xtepg.h"   /* grade curta do Xtream quando a XMLTV nao casa (#158) */
 #include "ajustes.h"
+#include "legenda2.h"
 #include "esmaecer.h"
 #include "proxyts.h"
 #include "xtream.h"
@@ -234,7 +236,7 @@ extern int trakt_scrobble_alvo(int, const TraktScrobbleAlvo *, double, double,
 // IDs estaveis: a ordem visual e de navegacao vem de transporteAcoes.
 // Na serie, Anterior/Proximo ficam ao lado do Play; o restante conserva a ordem.
 enum { PLR_PLAY, PLR_CC, PLR_AUDIO, PLR_ASPECTO,
-       PLR_FONTES, PLR_EPISODIOS, PLR_PROXIMO, PLR_REINICIAR, PLR_NESTE, PLR_NBTNS };
+       PLR_FONTES, PLR_EPISODIOS, PLR_PROXIMO, PLR_REINICIAR, PLR_NESTE, PLR_INFO, PLR_NBTNS };
 
 // Avanco em curso: enquanto vale, posSeg e do DONO e nao do pipeline.
 static int    scrubbing, scrubPassos, scrubTocava, scrubDir, scrubToque;
@@ -1089,6 +1091,17 @@ void player_do_inicio(void) {
 #endif
 }
 int player_sem_retomada(void) { return semRetomada; }
+static void atrasoDoTitulo(int t, int e);   // dono do atraso da legenda (mais abaixo)
+// RETOMAR UM EPISODIO JA TERMINADO (pergunta do Continuar, cwpergunta.h): o
+// ponto salvo passa de "concluido" e a retomada normal o ignoraria (comecaria
+// do zero). Pedido de uma vez, casado com titulo + episodio.
+static char retPedidoId[48];
+static int retPedidoT, retPedidoE;
+static double retPedidoSeg = -1.0;
+void player_retomar_em(const char *imdb, int t, int e, double seg) {
+  snprintf(retPedidoId, sizeof retPedidoId, "%s", imdb ? imdb : "");
+  retPedidoT = t; retPedidoE = e; retPedidoSeg = seg;
+}
 void player_definir_episodio(int t, int e) {
   if (t >= 0 && e > 0) { epPedidoT = t; epPedidoE = e; }
   atualizarTipoItem();
@@ -1099,6 +1112,16 @@ void player_definir_episodio(int t, int e) {
     scrobbleTvdbCapturado = 0;
   }
   epT = t; epE = e; linhaEp[0] = 0;
+  // O ATRASO E DO EPISODIO (dono, 29/11, opcao B): a chave e refeita com o
+  // episodio de verdade — no player_abrir ele ainda nao era conhecido.
+  if (c && !strcmp(c->tipo, "series") && t >= 0 && e > 0) atrasoDoTitulo(t, e);
+  if (retPedidoSeg >= 0.0 && c && retPedidoT == t && retPedidoE == e &&
+      !strncmp(c->imdb, retPedidoId, strlen(retPedidoId)) && retPedidoId[0]) {
+    retomarFonteSeg = retPedidoSeg;
+    printf("[player] retomar o episodio terminado T%dE%d em %.0fs (pedido do Continuar)\n", t, e, retPedidoSeg);
+    fflush(stdout);
+    retPedidoSeg = -1.0;
+  }
   // Capture exact identity while the pair still belongs to the provisional
   // list. A later final list may renumber this same episode and remove the old
   // pair; TVDB is the bridge that remains valid across that replacement.
@@ -1312,6 +1335,13 @@ static int    toastCor;
 static int    avisouAudio;
 static char   dirPrefs[512];
 static int    prefsLidas;
+// O ATRASO DA LEGENDA E DO TITULO, nao do aparelho: casa com um arquivo e uma
+// legenda. Tamanho/cor/posicao continuam valendo para tudo; o atraso so volta
+// no mesmo filme/episodio em que foi ajustado (retomar), e zera nos outros.
+static int    atrasoDono, tituloChave;
+// A legenda SECUNDARIA: o atraso dela mora em ajustes.c; aqui so o dono
+// (o titulo que tocava por ultimo), que e o titulo em que ele foi ajustado.
+static int    atraso2Dono;
 
 // Rotulos em portugues. Os do web sao "Fit (Original)", "Crop", "Stretch",
 // "Slight/Cinema/Ultra Zoom", "Fit Height", "Fit Width" — o resto do app fala
@@ -1390,6 +1420,8 @@ static void prefsLer(void) {
     else if (!strcmp(chave, "leg_borda")   && v >= 0 && v <= 2)  legEstilo.borda = v;
     else if (!strcmp(chave, "leg_atraso")  && v >= -LEG_ATRASO_MANUAL_MAX && v <= LEG_ATRASO_MANUAL_MAX) { legEstilo.atrasoMs = v; temAtraso = 1; }
     else if (!strcmp(chave, "leg_atraso_sinal") && v == 1) sinalNovo = 1;
+    else if (!strcmp(chave, "leg_atraso_dono")) atrasoDono = v;
+    else if (!strcmp(chave, "leg2_atraso_dono")) atraso2Dono = v;
     else if (!strcmp(chave, "leg_cor_borda") && v >= -1 && v < VIDEO_LEG_NCORES) legEstilo.corBorda = v;
     else if (!strcmp(chave, "leg_cor_borda_explicita") && v == 1) bordaExplicita = 1;
     else if (!strcmp(chave, "leg_opacidade") && v >= 0 && v <= 3) legEstilo.opacidade = v;
@@ -1407,6 +1439,29 @@ static void prefsLer(void) {
   if (!sinalNovo && temAtraso) { legEstilo.atrasoMs = -legEstilo.atrasoMs; prefsGravar(); }
 }
 
+// O DONO DO ATRASO (principal e secundaria): filme pelo IMDb, episodio pelo
+// IMDb + temporada + episodio (opcao B do dono, 29/11). Atraso de outro dono
+// zera; o titulo atual vira o dono da secundaria.
+static void atrasoDoTitulo(int t, int e) {
+  const CatItem *ci = item();
+  unsigned h = 2166136261u;
+  char k[160];
+  snprintf(k, sizeof k, "%s|%d|%d|%s", ci ? ci->imdb : "", t, e, ci && !ci->imdb[0] ? ci->titulo : "");
+  for (const char *q = k; *q; q++) { h ^= (unsigned char)*q; h *= 16777619u; }
+  tituloChave = (int)(h & 0x7fffffff); if (!tituloChave) tituloChave = 1;
+  if (legEstilo.atrasoMs && atrasoDono != tituloChave) {
+    printf("[legenda] atraso %d ms era de outro titulo/episodio; zerado\n", legEstilo.atrasoMs);
+    legEstilo.atrasoMs = 0;
+    atrasoDono = 0;
+    prefsGravar();
+  }
+  if (ajustes_leg2_atraso() && atraso2Dono != tituloChave) {
+    printf("[legenda] atraso da secundaria %d ms era de outro titulo/episodio; zerado\n", ajustes_leg2_atraso());
+    legenda2_definir_offset_manual(0);
+    if (ajustes_leg2_atraso()) { ajustes_leg2_definir_atraso(0); legenda2_atualizar_offset_manual(0); }
+  }
+  if (atraso2Dono != tituloChave) { atraso2Dono = tituloChave; prefsGravar(); }
+}
 static int prefsGravar(void) {
   char destino[600], temporario[608];
   snprintf(destino, sizeof destino, "%s", prefsArquivo());
@@ -1421,6 +1476,8 @@ static int prefsGravar(void) {
   fprintf(f, "leg_borda %d\n",   legEstilo.borda);
   fprintf(f, "leg_atraso %d\n",  legEstilo.atrasoMs);
   fprintf(f, "leg_atraso_sinal 1\n");
+  fprintf(f, "leg_atraso_dono %d\n", legEstilo.atrasoMs ? tituloChave : 0);
+  fprintf(f, "leg2_atraso_dono %d\n", atraso2Dono);
   fprintf(f, "leg_opacidade %d\n", legEstilo.opacidade);
   fprintf(f, "leg_familia %d\n", legEstilo.familia);
   fprintf(f, "leg_negrito %d\n", legEstilo.negrito);
@@ -1962,6 +2019,11 @@ void player_abrir(int indiceCatalogo, const char *url) {
   // O modo de proporcao e do APARELHO, nao da sessao: reler aqui e o que faz
   // "Zoom cinema" continuar valendo no filme seguinte, como no web.
   prefsLer();
+  // Filme: o dono do atraso ja e conhecido aqui. Serie: so quando o episodio
+  // chega (player_definir_episodio) — o do catalogo pode ser de outro e
+  // zeraria o atraso do episodio certo.
+  { const CatItem *ci = item();
+    if (!ci || strcmp(ci->tipo, "series")) atrasoDoTitulo(0, 0); }
   // #202: Proporcao padrao (Ajustes > Reproducao). So em memoria: o arquivo
   // guarda o ultimo modo escolhido na mao, que continua valendo para "Ultimo usado".
   { int pad = ajustes_proporcao_padrao(); if (pad >= 0 && pad < PLR_ASP_N) aspecto = pad; }
@@ -2318,6 +2380,7 @@ void player_definir_fonte(const char *url) {
   if (preTituloLegendaUsar(url)) { tocarFonte(url); return; }
 #endif
   mkvass_parar();
+  mp4leg_parar();
   tocarFonte(url);
 #ifndef __EMSCRIPTEN__
   if (comVideo && prebuscaCabe(url))
@@ -2334,6 +2397,7 @@ void player_voltar_a_esperar(void) {
   if (dvtela_ativa()) { dvtela_sair(DVT_SAIDA_FONTE, dvRelogio()); video_dv_tela(0); }
   if (comVideo) { video_parar(); comVideo = 0; }
   mkvass_parar();
+  mp4leg_parar();
   mkvass_video_aberto(0);
   esperandoFonte = 1; erroFonte = 0; tocando = 1; pausaPessoa = 0;
   erroTitulo[0] = erroDica[0] = 0;
@@ -2860,6 +2924,7 @@ static void fecharSessao(int manter, int trocaFonte) {
     // overlay depois do desligamento, e o proximo titulo abriria com a legenda
     // do anterior. mkvass_parar grava o sidecar parcial com o que ja veio.
     mkvass_parar();
+    mp4leg_parar();
     mkvass_video_aberto(0);
     if (!manter) { legenda_desligar(); memlog_devolver(); }
     printf("[player] saida: video %s %u ms, resto %u ms\n", manter ? "retido" : "parar",
@@ -3351,6 +3416,86 @@ static void corpoNeste(GfxRect r, float a, void *u) {
   }
 }
 
+// PAINEL DE INFORMACOES (dono, 29/11: "um botao que mostra estatisticas e
+// informacoes — audio, video, legendas, o que esta tocando, a conversao").
+// Linhas "#Secao" / "Rotulo\tValor" montadas aqui (o que toca e a fonte) +
+// video_info_texto (video, audio, conversao, rede) + faixas_info_texto
+// (legendas). Refeitas a cada 500 ms; Cima/Baixo rolam; outra tecla fecha.
+static int infoAberto, infoRolagem;
+static char infoTexto[12288];
+static Uint32 infoFeitoEm;
+#define INFO_LINHAS_VIS 20
+static void infoMontar(void) {
+  size_t o = 0;
+  const CatItem *c = item();
+  const Stream *s = stream_item(stream_atual());
+#define IM_ADD(...) do { if (o + 2 < sizeof infoTexto) { int n_ = snprintf(infoTexto + o, sizeof infoTexto - o, __VA_ARGS__); \
+                           if (n_ > 0) o += (size_t)n_ < sizeof infoTexto - o ? (size_t)n_ : sizeof infoTexto - o - 1; } } while (0)
+  infoTexto[0] = 0;
+  IM_ADD("#Now playing\n");
+  if (c) IM_ADD("Title\t%s%s\n", c->titulo, ehCanal() ? " (live)" : "");
+  if (epE > 0) IM_ADD("Episode\tSeason %d · Episode %d\n", epT, epE);
+  { double d = video_duracao();
+    int p = (int)posSeg;
+    if (d > 0.5) IM_ADD("Position\t%d:%02d:%02d of %d:%02d:%02d\n", p / 3600, p / 60 % 60, p % 60,
+                        (int)d / 3600, (int)d / 60 % 60, (int)d % 60); }
+  IM_ADD("State\t%s\n", player_carregando() ? "opening" : tocando ? "playing" : "paused");
+  if (s) {
+    IM_ADD("#Source\n");
+    IM_ADD("Name\t%s\n", s->rotulo);
+    if (s->provedor[0]) IM_ADD("Addon\t%s\n", s->provedor);
+    if (s->arquivo[0]) IM_ADD("File\t%s\n", s->arquivo);
+    if (s->tamanhoMB > 0) IM_ADD("Size\t%.2f GB\n", s->tamanhoMB / 1024.0);
+    if (s->altura > 0) IM_ADD("Listing\t%dp%s%s%s\n", s->altura, s->dolbyVision ? " · Dolby Vision" : "",
+                              s->dolbyAtmos ? " · Atmos" : "", s->av1 ? " · AV1" : "");
+    if (s->debridServico > 0) IM_ADD("Through\tdebrid service\n");
+    if (s->audioIdiomas[0]) IM_ADD("Audio languages (listed)\t%s\n", s->audioIdiomas);
+  }
+  { int n = video_info_texto(infoTexto + o, sizeof infoTexto - o);
+    o += (size_t)n; }
+  { int n = faixas_info_texto(infoTexto + o, sizeof infoTexto - o, legEstilo.atrasoMs);
+    o += (size_t)n; }
+#undef IM_ADD
+}
+static int infoNLinhas(void) {
+  int n = 0; const char *p;
+  for (p = infoTexto; *p; p++) if (*p == '\n') n++;
+  return n;
+}
+static void corpoInfo(GfxRect r, float a, void *u) {
+  float ar, ag, ab, x = r.x + 32.0f, w = r.w - 64.0f, y = r.y + 14.0f, kw = 290.0f;
+  const char *p = infoTexto;
+  int linha = 0, total = infoNLinhas();
+  (void)u;
+  ajustes_acento(&ar, &ag, &ab);
+  while (*p && linha < infoRolagem) { if (*p == '\n') linha++; p++; }
+  for (linha = 0; *p && linha < INFO_LINHAS_VIS; linha++) {
+    char l[400], *tab;
+    size_t n = strcspn(p, "\n");
+    if (n >= sizeof l) n = sizeof l - 1;
+    memcpy(l, p, n); l[n] = 0;
+    p += n; if (*p == '\n') p++;
+    if (l[0] == '#') {
+      TxtLinha t = txt_linha(TXT_ILHA_PERGUNTA, i18n(l + 1), (int)(ar * 255), (int)(ag * 255), (int)(ab * 255), 255);
+      txt_desenhar_alpha(t, x, y + 6.0f, a);
+      y += 40.0f;
+      continue;
+    }
+    tab = strchr(l, '\t');
+    if (tab) {
+      *tab = 0;
+      txt_bloco_corta(TXT_ILHA_TEXTO, l, 158, 157, 155, x, y, kw - 12.0f, 30.0f, a, 1);
+      txt_bloco_corta(TXT_ILHA_TEXTO, tab + 1, 243, 242, 239, x + kw, y, w - kw, 30.0f, a, 1);
+    } else txt_bloco_corta(TXT_ILHA_TEXTO, l, 243, 242, 239, x, y, w, 30.0f, a, 1);
+    y += 32.0f;
+  }
+  if (total > INFO_LINHAS_VIS) {   // onde esta a janela na lista
+    float hb = r.h - 28.0f, f = (float)INFO_LINHAS_VIS / (float)total;
+    float yb = r.y + 14.0f + hb * (float)infoRolagem / (float)total;
+    gfx_cor((GfxRect){ r.x + r.w - 14.0f, yb, 4.0f, hb * f }, 0.5f, 1, 1, 1, 0.35f * a);
+  }
+}
+
 typedef struct { int id, habilitada; } PlrAcao;
 static int transporteSerie(void) { return !ehCanal() && epT >= 0 && epE > 0; }
 static int transporteAcoes(PlrAcao a[PLR_NBTNS]) {
@@ -3364,6 +3509,7 @@ static int transporteAcoes(PlrAcao a[PLR_NBTNS]) {
   a[n++] = (PlrAcao){PLR_AUDIO, 1};
   a[n++] = (PlrAcao){PLR_ASPECTO, 1};
   a[n++] = (PlrAcao){PLR_FONTES, 1};
+  if (!ehCanal()) a[n++] = (PlrAcao){PLR_INFO, 1};
   if (temUltimoBotao()) a[n++] = (PlrAcao){PLR_EPISODIOS, 1};
   if (serie) a[n++] = (PlrAcao){PLR_NESTE, 1};
   return n;
@@ -3797,6 +3943,50 @@ static void alternarTocando(void) {
   if (comVideo) video_pausar(!tocando);
 }
 
+// APP ESCONDIDO = PAUSA, DE VOLTA = CONTINUA (dono, 29/11: "troquei de
+// entrada e o filme seguiu tocando"). So quando o webOS esconde/minimiza a
+// janela (outra entrada, Home, outro app) — nao na perda de foco simples (o
+// assistente de voz falso), em que o app segue visivel. Canal ao vivo segue.
+// Volta a tocar SO se fomos nos que pausamos (a pausa da pessoa fica).
+static int pausadoPorFundo;
+void player_segundo_plano(int oculto) {
+  if (oculto) {
+    if (aberto && comVideo && !ehCanal() && tocando && !pausadoPorFundo) {
+      alternarTocando();
+      pausaPessoa = 0;
+      pausadoPorFundo = 1;
+      printf("[player] app escondido: pausado em %.1fs\n", posSeg); fflush(stdout);
+    }
+  } else if (pausadoPorFundo) {
+    pausadoPorFundo = 0;
+    if (aberto && comVideo && !tocando) {
+      alternarTocando();
+      printf("[player] app de volta: continua de %.1fs\n", posSeg); fflush(stdout);
+    }
+  }
+}
+// SEM FOCO E O VIDEO ANDANDO: a legenda sobe para a parte de cima do terco de
+// baixo da tela (dono, 29/11). Um painel do sistema (o assistente de voz que
+// dispara sozinho) cobria a base e comia falas; a legenda volta ao lugar
+// quando o foco volta.
+// SO NOS PRIMEIROS 30 s (dono, 29/11: o foco ficou 3 min fora, sem nada na
+// tela, e a legenda ficou la em cima ate um toque no controle). Um painel de
+// verdade (barra de voz, aviso) some antes disso; depois a legenda desce.
+#define SEM_FOCO_SOBE_MS 30000u
+static int semFocoJanela;
+static Uint32 semFocoDesde;
+static int semFocoSobe(void) {
+  return semFocoJanela && SDL_GetTicks() - semFocoDesde < SEM_FOCO_SOBE_MS;
+}
+void player_foco_janela(int tem) {
+  if (semFocoJanela == !tem) return;
+  semFocoJanela = !tem;
+  if (!tem) semFocoDesde = SDL_GetTicks();
+  printf("[player] foco %s: legenda %s\n", tem ? "voltou" : "perdido",
+         tem ? "volta ao lugar" : "sobe acima da faixa do sistema");
+  fflush(stdout);
+}
+
 // --- CANAL AO VIVO: fileira de botoes e dados do OSD proprio ----------------------
 // PAUSAR: so quando o fluxo tem janela de tempo (duracao > 0, o DVR do provedor).
 // Um ao vivo puro nao pausa de verdade: o botao apertado deixaria a imagem
@@ -4225,6 +4415,7 @@ static int ativarBotao(int i, int repetiu) {
     case PLR_AUDIO: pedFaixas = 1; break;
     case PLR_FONTES: pedFontes = 1; break;
     case PLR_NESTE: nesteAberto = 1; nesteT = epT; nesteE = epE; break;
+    case PLR_INFO: infoAberto = 1; infoRolagem = 0; infoFeitoEm = 0; break;
     case PLR_EPISODIOS:
       if (ehCanal()) pedGuia = 1;
       else if (epE > 0) episodios_abrir(idxAtual(), epT, epE);
@@ -4284,6 +4475,14 @@ void player_evento(const SDL_Event *e) {
   // away. Called before any handler returns.
   pausao_activity();
   if (nesteAberto) { nesteAberto = 0; return; }
+  // Painel de Informacoes: Cima/Baixo rolam; qualquer outra tecla fecha.
+  if (infoAberto && e->type == SDL_KEYDOWN) {
+    SDL_Keycode ki = e->key.keysym.sym;
+    int total = infoNLinhas();
+    if (ki == SDLK_UP) { if (infoRolagem > 0) infoRolagem -= 3; if (infoRolagem < 0) infoRolagem = 0; return; }
+    if (ki == SDLK_DOWN) { if (infoRolagem + INFO_LINHAS_VIS < total) infoRolagem += 3; return; }
+    infoAberto = 0; return;
+  }
 
   // DIGITAR O NUMERO DO CANAL (M7): 1-9 (e o 0 com digitacao em curso) montam o
   // numero; 1,5 s sem tecla ou OK confirma; Voltar cancela so o numero.
@@ -4583,6 +4782,14 @@ void player_atualizar(float dt, Uint32 agora) {
   // AUDIO QUE A TV NAO TOCA (uMS errorCode 200, registro 1545): o video segue
   // mudo, e sem isto a pessoa nao tinha como saber que era a fonte e nao o
   // volume. Um aviso por sessao, 6 s, no lugar do de proporcao.
+  // OS AVISOS DO AUDIO (video.c: conversao, faixa escolhida, falha) saem SO
+  // com o video andando e o cartao de abertura fora: antes apareciam atras
+  // dele ou eram trocados meio segundo depois. Resultado fica 8 s na tela.
+  if (comVideo && !player_carregando() && video_tocando()) {
+    char av[200]; int fim = 1;
+    if (video_aviso_audio_consumir(av, sizeof av, &fim))
+      player_toast_ex(av, fim ? 8000 : 5000, "aj_audio-lines", 0);
+  }
   if (comVideo && !avisouAudio && video_audio_nao_suportado()) {
     avisouAudio = 1;
     snprintf(toastTexto, sizeof toastTexto, "%s",
@@ -4758,6 +4965,7 @@ void player_atualizar(float dt, Uint32 agora) {
     // Move a janela de colheita da legenda ASS embutida (#92). Barato: so
     // acorda o fio quando a posicao andou meio segundo.
     mkvass_passo(posSeg);
+    mp4leg_passo(posSeg);   // texto embutido de MP4 (mp4leg.c): mesma janela a frente do playhead
     // Folga do buffer de video para a VARREDURA pausar (webOS informa o fim
     // do buffer; no Tizen video_buffer_fim e 0 = desconhecido, sem pausa).
     { double bf = video_buffer_fim();
@@ -5345,6 +5553,7 @@ static const char *iconeBotao(int i) {
     case PLR_PROXIMO:   return "pl_chevron-right";
     case PLR_REINICIAR: return "pl_rotate-ccw";
     case PLR_NESTE:     return "pl_users";
+    case PLR_INFO:      return "pl_info";
     default:            return epE > 0 ? "pl_list-video" : "pl_film";
   }
 }
@@ -5358,6 +5567,7 @@ static const char *rotuloBotao(int i) {
     case PLR_PROXIMO:   return "Próximo episódio";
     case PLR_REINICIAR: return "Assistir do começo";
     case PLR_NESTE:     return "Neste episódio";
+    case PLR_INFO:      return "Informações";
     default:            return ehCanal() ? "Guia" : epE > 0 ? "Epis\xc3\xb3""dios" : "Relacionados";
   }
 }
@@ -5413,8 +5623,11 @@ static void montarBloco(const LegendaCue *c, TxtEstilo est, int r, int g, int b,
     char *palavra, *sp;
     for (palavra = strtok_r(linha, " ", &sp); palavra; palavra = strtok_r(NULL, " ", &sp)) {
       snprintf(tent, sizeof tent, "%s%s%s", atual, atual[0] ? " " : "", palavra);
+      // MEDE SEM RASTERIZAR (txt_largura_enfase): medir rasterizando gastava o
+      // orcamento do quadro com prefixos que ninguem desenha; estourado, a
+      // medida voltava 0 e a fala saia com a quebra errada ou sem a 2a linha.
       if (atual[0] &&
-          txt_linha_corta_enfase(est, tent, r, g, b, 255, 1e9f, fam, enf).w > PLR_LEG_LARG) {
+          (float)txt_largura_enfase(est, tent, fam, enf) > PLR_LEG_LARG) {
         blocoLinha(bl, est, atual, r, g, b, fam, enf);
         snprintf(atual, sizeof atual, "%s", palavra);
       } else {
@@ -5533,6 +5746,9 @@ static float baseLegendaPrincipal(void) {
   // previa da barra de estilo mostrou isso na primeira captura.
   if (legEstilo.posicao >= 3) base -= (legEstilo.posicao - 3) * 48.f;
   else base += (3 - legEstilo.posicao) * 20.f;
+  // Sem foco com o video andando: acima da faixa de baixo, onde um painel do
+  // sistema (assistente de voz) cobria as falas (player_foco_janela).
+  if (semFocoSobe() && tocando) base = fminf(base, 800.f - leg2Reserva);
   return base;
 }
 
@@ -5687,7 +5903,9 @@ static void desenharLegendaPrincipal(float *topoPilha){
     int alinha = (an - 1) % 3;        // 0 esq, 1 centro, 2 dir
     int fila   = (an - 1) / 3;        // 0 base, 1 meio, 2 topo
     if (c->cor >= 0 && !player_leg_estilo_tocado(PLR_LEG_COR)) { cr = (c->cor >> 16) & 255; cg = (c->cor >> 8) & 255; cb = c->cor & 255; }
+    txt_isento(1);
     montarBloco(c, est, cr, cg, cb, &bl);
+    txt_isento(0);
     if (!bl.n) continue;
     if (c->posX >= 0.f && c->posY >= 0.f && c->resX > 0.f && c->resY > 0.f) {
       // \pos: o ponto e a ANCORA do bloco (libass): x conforme alinha, y a
@@ -6577,6 +6795,12 @@ void player_desenhar(Uint32 agora) {
   { static int dtsVisto;
     static Uint32 dtsDesde;
     int e = player_carregando() || ehCanal() ? VIDEO_DTS_NENHUM : video_dts_estado();
+    // A CADEIA DO AUDIO MANDA (dono, 29/11): enquanto o app ainda resolve o
+    // audio, "nao deu para converter"/"a TV nao toca DTS" nao aparecem — a
+    // etapa seguinte avisa sozinha. E o "convertido" sai daqui: o aviso de
+    // sucesso do video.c ("✓ DTS ... convertido para ...") ja diz isso.
+    if ((e == VIDEO_DTS_FALHOU || e == VIDEO_DTS_SEM_SOM) && video_audio_em_tratamento()) e = VIDEO_DTS_NENHUM;
+    if (e == VIDEO_DTS_CONVERTIDO) e = VIDEO_DTS_NENHUM;
     if (e != dtsVisto) { dtsVisto = e; dtsDesde = agora; }
     // A guia parental (tambem na ilha, de prioridade baixa) vem primeiro: o
     // aviso do DTS espera ela fechar, em vez de derruba-la.
@@ -6664,6 +6888,16 @@ void player_desenhar(Uint32 agora) {
     plrilha_pedir(&pd);
   }
 
+  if (infoAberto && (!aberto || saindo)) infoAberto = 0;
+  if (infoAberto) {
+    PlrIlhaPedido pd;
+    if (!infoFeitoEm || agora - infoFeitoEm >= 500u) { infoMontar(); infoFeitoEm = agora ? agora : 1; }
+    memset(&pd, 0, sizeof pd);
+    pd.icone = "pl_info"; pd.texto = i18n("Informações");
+    pd.semFim = 1; pd.aberta = 1; pd.video = 1;
+    pd.w = 860.0f; pd.h = 28.0f + 32.0f * INFO_LINHAS_VIS + 40.0f; pd.corpo = corpoInfo;
+    plrilha_pedir(&pd);
+  }
   if (nesteAberto && (epT != nesteT || epE != nesteE || !aberto || saindo)) nesteAberto = 0;
   if (nesteAberto) {
     PlrIlhaPedido pd;

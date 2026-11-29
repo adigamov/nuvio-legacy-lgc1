@@ -15,6 +15,7 @@ static pthread_mutex_t trava = PTHREAD_MUTEX_INITIALIZER;
 static LegendaCue *cues;
 static int nCues, ligada;
 static unsigned geracao;
+static unsigned falhaGeracao;   // geracao cuja legenda veio vazia (legenda_falhou_em)
 // A MAIOR DURACAO DO ARQUIVO, e o motivo dela existir esta em legenda_cues:
 // com os blocos ordenados por INICIO, achar os que estao vivos num instante
 // exige olhar para tras — e sem saber ate onde, "para tras" e o arquivo
@@ -850,6 +851,9 @@ static void *baixar(void *u) {
   free(v);
   printf("[legenda] %s: %d blocos%s\n",ass?"ASS/SSA":"SubRip",n,n?"":" (falha)");
   fflush(stdout);
+  // A legenda em vigor nao veio (servidor devolveu vazio/erro): o faixas.c
+  // avisa e tenta a proxima do mesmo idioma (legenda_falhou_em).
+  if (!n) { pthread_mutex_lock(&trava); if (p->g == geracao) falhaGeracao = p->g; pthread_mutex_unlock(&trava); }
   free(p);return NULL;
 }
 
@@ -916,6 +920,11 @@ unsigned legenda_definir_corpo_se(const char *corpo, unsigned dono) {
   return definirCorpo(corpo, 1, dono);
 }
 
+int legenda_falhou_em(unsigned g) {
+  int r;
+  pthread_mutex_lock(&trava); r = g && falhaGeracao == g; pthread_mutex_unlock(&trava);
+  return r;
+}
 unsigned legenda_geracao(void) {
   unsigned g;
   pthread_mutex_lock(&trava); g=geracao; pthread_mutex_unlock(&trava);

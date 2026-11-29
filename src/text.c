@@ -199,6 +199,7 @@ void txt_aliviar(void) { limparCacheTexto(); }
 // abrindo tela, o certo e voltar a tres, nao ignorar.
 #define TXT_POR_QUADRO 4
 static int rastNesteQuadro;
+static int txtIsento;   // txt_isento(): legenda rasteriza sem o teto do quadro
 static unsigned long quadroTxt = 1;
 extern double txt_ms;
 static double msIniQuadro;
@@ -1785,7 +1786,7 @@ static TxtLinha linhaCache(TxtEstilo estilo, const char *s, int r, int g, int b,
 
   // Orcamento estourado: devolve vazio e tenta de novo no proximo quadro. A
   // linha aparece com um quadro de atraso em vez de travar o atual.
-  if (rastNesteQuadro >= TXT_POR_QUADRO &&
+  if (!txtIsento && rastNesteQuadro >= TXT_POR_QUADRO &&
       (rastNesteQuadro >= TXT_MAX_QUADRO || txt_ms - msIniQuadro >= TXT_MS_QUADRO)) {
     txt_pendentes++;
     return vazia;
@@ -2032,6 +2033,13 @@ int txt_largura_familia(TxtEstilo estilo, const char *s, TxtFamilia familia) {
   if (!TTF_WasInit()) return 0;
   return larguraLinha(estilo, s, familia, 0);
 }
+int txt_largura_enfase(TxtEstilo estilo, const char *s, TxtFamilia familia, int enfase) {
+  if (!TTF_WasInit()) return 0;
+  // A mesma traducao que o desenho aplica (cortaFamilia): medida e textura
+  // tem de falar do mesmo texto.
+  return larguraLinha(estilo, i18n(s), familia, enfase);
+}
+void txt_isento(int ligado) { txtIsento = ligado ? 1 : 0; }
 int txt_largura(TxtEstilo estilo, const char *s) {
   return txt_largura_familia(estilo, i18n(s), fonteInterface);
 }

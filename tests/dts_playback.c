@@ -75,6 +75,8 @@ int dts_engine_open(DtsEngine *e,const char *url,const char *headers,int stream,
 const DtsMediaInfo *dts_engine_info(DtsEngine *e) { return &e->info; }
 const void *dts_engine_subtitle_parameters(DtsEngine *e,int stream) { (void)e;static int params;return stream==20?&params:NULL; }
 int dts_engine_has_core(DtsEngine *e) { (void)e;return scenario==CORE_RECOVERY || scenario==CPU_BUDGET; }
+// Painel de Informacoes (dts_playback_info): o motor de teste nao conta leituras.
+void dts_engine_metrics(DtsEngine *e,DtsEngineMetrics *out) { (void)e;if(out)memset(out,0,sizeof *out); }
 struct DtsSubtitles { int unused; };
 DtsSubtitles *dts_subtitles_create(const void *params) {
  assert(params);pthread_mutex_lock(&fixture);sub_created++;pthread_mutex_unlock(&fixture);return calloc(1,sizeof(DtsSubtitles));

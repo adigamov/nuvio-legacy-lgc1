@@ -11,7 +11,11 @@ struct DtsEngine;
 /* Output mode for the NEXT open: 0 = stereo AAC (default, the proven path),
  * 1 = AC3 5.1 at 640 kbps (falls back to AAC when the encoder is absent). */
 static volatile int g_surround_ac3;
-void dts_engine_set_ac3(int on) { g_surround_ac3 = on ? 1 : 0; }
+void dts_engine_set_ac3(int modo) {
+  g_surround_ac3 = modo == DTS_SAIDA_EAC3 ? DTS_SAIDA_EAC3 : modo ? DTS_SAIDA_AC3 : DTS_SAIDA_ESTEREO;
+}
+static volatile int g_saida_efetiva;
+int dts_engine_saida_efetiva(void) { return g_saida_efetiva; }
 /* Samsung remux ring (read_fluxo) for engines created after this call, in MiB:
  * 32 by default; the .tpk asks for 16 on Tizen 6/6.5/7 (less RAM). */
 static volatile int g_fx_cap_mib = 32;
@@ -184,6 +188,18 @@ static int cancelled(void *opaque) {
 #else
 #define RANGE_ATTEMPTS 1
 #endif
+/* BOA EDUCACAO COM O SERVIDOR (dono, 29/11: o CDN do TorBox respondeu 429 a
+ * uma sequencia de seeks e a conversao caiu). Duas leituras ao mesmo tempo
+ * (eram quatro); depois de um 429, uma so por 60 s, e o 429 espera
+ * 1-2-4-8-15 s em vez de repetir em 150 ms. */
+#define RANGE_ATIVOS        2
+#define RANGE_ATIVOS_429    1
+#define RANGE_429_JANELA_MS 60000u
+#define RANGE_429_TENTATIVAS 6
+static volatile uint64_t g_429_ate;   /* ms monotonico ate quando vale o limite de 1 */
+static int range_ativos_max(void) {
+  return clock_ns(CLOCK_MONOTONIC)/1000000u < g_429_ate ? RANGE_ATIVOS_429 : RANGE_ATIVOS;
+}
 static int range_retryable(int status) {
   return status==0 || status==206 || (status>=300 && status<400) ||
          status==408 || status==425 || status==429 || (status>=500 && status<=599);
@@ -276,13 +292,21 @@ static void *range_worker(void *opaque) {
     DtsRangeJob *job=NULL;
     while(!e->range_stop) {
       if(!cancelled(e)) {
+        int ativos=0;
+        for(int i=0;i<RANGE_SLOTS_MAX;i++) ativos+=e->ranges[i].state==2;
+        /* Teto de leituras simultaneas (RANGE_ATIVOS): a de que o leitor
+         * precisa AGORA (urgent) passa mesmo assim, para o seek nao esperar. */
         for(int i=0;i<RANGE_SLOTS_MAX;i++) {
           DtsRangeJob *candidate=&e->ranges[i];
           if(candidate->state==1 && (!job || candidate->start<job->start)) job=candidate;
         }
+        if(job && ativos>=range_ativos_max() && !__atomic_load_n(&job->urgent,__ATOMIC_RELAXED) &&
+           !(e->pos>=job->start && e->pos<=job->end)) job=NULL;
       }
       if(job) break;
-      pthread_cond_wait(&e->range_wake,&e->range_lock);
+      /* Acorda sozinho de vez em quando: o limite pos-429 expira no relogio. */
+      { struct timespec t; clock_gettime(CLOCK_REALTIME,&t); t.tv_sec+=1;
+        pthread_cond_timedwait(&e->range_wake,&e->range_lock,&t); }
     }
     if(e->range_stop) break;
     job->state=2;
@@ -295,10 +319,19 @@ static void *range_worker(void *opaque) {
       range_fetch(e,job,attempt+1<attempts,&stalled);
       if(job->data || !range_retryable(job->status) || cancelled(e) ||
          __atomic_load_n(&job->cancel,__ATOMIC_RELAXED)) break;
-      printf("[range-retry] start=%lld end=%lld attempt=%d/%d http=%d\n",
-             (long long)job->start,(long long)job->end,attempt+1,attempts,job->status);
+      int espera=150*(attempt+1);
+      if(job->status==429) {
+        /* Muitos pedidos: espera de verdade e baixa para 1 leitura por 60 s. */
+        static const int ESPERA_429[RANGE_429_TENTATIVAS]={1000,2000,4000,8000,15000,15000};
+        g_429_ate=clock_ns(CLOCK_MONOTONIC)/1000000u+RANGE_429_JANELA_MS;
+        if(attempts<RANGE_429_TENTATIVAS) attempts=RANGE_429_TENTATIVAS;
+        espera=ESPERA_429[attempt<RANGE_429_TENTATIVAS?attempt:RANGE_429_TENTATIVAS-1];
+        e->metrics.range_429++;
+      }
+      printf("[range-retry] start=%lld end=%lld attempt=%d/%d http=%d espera=%dms\n",
+             (long long)job->start,(long long)job->end,attempt+1,attempts,job->status,espera);
       fflush(stdout);
-      if(attempt+1==attempts || (!stalled && !range_backoff(e,job,150*(attempt+1)))) break;
+      if(attempt+1==attempts || (!stalled && !range_backoff(e,job,espera))) break;
     }
     if(!cancelled(e) && !__atomic_load_n(&job->cancel,__ATOMIC_RELAXED) &&
        (attempt || !job->data)) {
@@ -578,6 +611,12 @@ static int read_range(void *opaque,uint8_t *dst,int n) {
     if(!start_ranges(e)) return AVERROR(ENOMEM);
     pthread_mutex_lock(&e->range_lock);
     DtsRangeJob *job=NULL;
+    /* Trecho que ficou para tras num seek_reuse (terminou de baixar depois):
+     * libera a vaga para a leitura a frente. */
+    for(int i=0;i<RANGE_SLOTS_MAX;i++) {
+      DtsRangeJob *j=&e->ranges[i];
+      if(j->state==3 && j->end<e->pos) { free(j->data); j->data=NULL; j->state=0; }
+    }
     for(int i=0;i<RANGE_SLOTS_MAX;i++)
       if(e->ranges[i].state && e->ranges[i].start==e->pos) job=&e->ranges[i];
     if(!job) {
@@ -661,6 +700,38 @@ static int read_range(void *opaque,uint8_t *dst,int n) {
   memcpy(dst,e->cache+(size_t)(e->pos-e->cache_start),n); e->pos+=n;
   return n;
 }
+/* SEEK DENTRO DO QUE JA FOI LIDO (dono, 29/11). Cada seek jogava fora ate
+ * 32 MiB ja baixados a frente e pedia tudo de novo — no CDN do TorBox, uma
+ * sequencia de seeks virou 429. Se o destino cai num trecho pronto, ele vira
+ * o cache e os trechos SEGUINTES continuam valendo (sao contiguos); so o que
+ * ficou para tras sai. Sem trecho pronto no destino, o reset de sempre. */
+static int seek_reuse(DtsEngine *e) {
+  DtsRangeJob *hit=NULL;
+  pthread_mutex_lock(&e->range_lock);
+  for(int i=0;i<RANGE_SLOTS_MAX;i++) {
+    DtsRangeJob *j=&e->ranges[i];
+    if(j->state==3 && j->data && j->count>0 && e->pos>=j->start && e->pos<j->start+j->count) { hit=j; break; }
+  }
+  if(!hit) { pthread_mutex_unlock(&e->range_lock); return 0; }
+  free(e->cache);
+  e->cache=hit->data; e->cache_start=hit->start; e->cache_size=hit->count;
+  hit->data=NULL; hit->state=0;
+  /* Para tras do destino: libera (os prontos) ou cancela (os na fila). Os que
+   * estao baixando terminam e sao limpos na proxima leitura (read_range). */
+  for(int i=0;i<RANGE_SLOTS_MAX;i++) {
+    DtsRangeJob *j=&e->ranges[i];
+    if(j->state && j->end<e->pos) {
+      if(j->state==3) { free(j->data); j->data=NULL; j->state=0; }
+      else if(j->state==1) j->state=0;
+      else __atomic_store_n(&j->cancel,1,__ATOMIC_RELAXED);
+    }
+  }
+  e->metrics.range_reuse++;
+  printf("[range-reuse] seek pos=%lld servido do que ja estava baixado\n",(long long)e->pos); fflush(stdout);
+  queue_ranges(e);
+  pthread_mutex_unlock(&e->range_lock);
+  return 1;
+}
 static int64_t seek_range(void *opaque,int64_t offset,int whence) {
   DtsEngine *e=opaque;
   if (cancelled(e)) return AVERROR_EXIT;
@@ -669,8 +740,9 @@ static int64_t seek_range(void *opaque,int64_t offset,int whence) {
   int64_t base=whence==SEEK_SET?0:whence==SEEK_CUR?e->pos:whence==SEEK_END?e->total:-1;
   if (base<0 || (offset>0 && base>INT64_MAX-offset) || (offset<0 && offset<-base)) return AVERROR(EINVAL);
   e->pos=base+offset;
-  if(!e->cache || e->pos<e->cache_start || e->pos-e->cache_start>=e->cache_size)
-    clear_ranges(e,"seek");
+  if(!e->cache || e->pos<e->cache_start || e->pos-e->cache_start>=e->cache_size) {
+    if(!seek_reuse(e)) clear_ranges(e,"seek");
+  }
   return e->pos;
 }
 static int64_t ns(int64_t value,AVRational tb) {
@@ -817,8 +889,23 @@ static int reset_encoder(DtsEngine *e) {
   e->enc->sample_rate=48000; e->enc->time_base=(AVRational){1,48000};
   e->enc->sample_fmt=AV_SAMPLE_FMT_FLTP;
   if(id==AV_CODEC_ID_AC3) e->enc->bit_rate=e->enc->ch_layout.nb_channels>2?640000:192000;
+  else if(id==AV_CODEC_ID_EAC3) e->enc->bit_rate=e->enc->ch_layout.nb_channels>2?1024000:256000;
   else { e->enc->bit_rate=192000; e->enc->profile=AV_PROFILE_AAC_LOW; }
+  int nch=e->enc->ch_layout.nb_channels;
   int r=avcodec_open2(e->enc,codec,NULL);
+  /* E-AC-3 above what this encoder accepts: step down to the Blu-ray/streaming rates. */
+  if(r<0 && id==AV_CODEC_ID_EAC3 && nch>2) {
+    static const int64_t taxas[]={768000,640000};
+    for(int k=0;k<2 && r<0;k++) {
+      avcodec_free_context(&e->enc);
+      e->enc=avcodec_alloc_context3(codec);
+      if(!e->enc) return fail(e,"Audio encoder allocation",0);
+      av_channel_layout_default(&e->enc->ch_layout,6);
+      e->enc->sample_rate=48000; e->enc->time_base=(AVRational){1,48000};
+      e->enc->sample_fmt=AV_SAMPLE_FMT_FLTP; e->enc->bit_rate=taxas[k];
+      r=avcodec_open2(e->enc,codec,NULL);
+    }
+  }
   return r<0?fail(e,"Audio encoder open",r):0;
 }
 int dts_engine_open(DtsEngine *e,const char *url,const char *headers,int audio,int core,double start) {
@@ -942,7 +1029,11 @@ int dts_engine_open(DtsEngine *e,const char *url,const char *headers,int audio,i
   if(core && av_opt_set_int(e->dec->priv_data,"core_only",1,0)<0) return fail(e,"DTS core-only unavailable",0);
   if((r=avcodec_open2(e->dec,decoder,NULL))<0) return fail(e,"DTS decoder open",r);
   /* AC3 5.1 only when asked and the build has the encoder; else stereo AAC. */
-  const AVCodec *encoder=g_surround_ac3?avcodec_find_encoder(AV_CODEC_ID_AC3):NULL;
+  /* E-AC-3 when asked and the build has it (tools/build-dts-ffmpeg.sh), else
+   * AC3 5.1 when asked, else stereo AAC. */
+  const AVCodec *encoder=g_surround_ac3==DTS_SAIDA_EAC3?avcodec_find_encoder(AV_CODEC_ID_EAC3):NULL;
+  if(!encoder && g_surround_ac3) encoder=avcodec_find_encoder(AV_CODEC_ID_AC3);
+  g_saida_efetiva=!encoder?DTS_SAIDA_ESTEREO:encoder->id==AV_CODEC_ID_EAC3?DTS_SAIDA_EAC3:DTS_SAIDA_AC3;
   int out_channels=2;
   if(encoder) {
     int in_channels=ap->ch_layout.nb_channels;

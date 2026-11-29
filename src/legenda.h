@@ -71,6 +71,9 @@ void legenda_atualizar_corpo(const char *corpo);
  * faixa antiga. definir_se devolve a geracao nova (0 = descartado);
  * atualizar_se devolve 1 quando publicou (mesma geracao, legenda ligada). */
 unsigned legenda_geracao(void);
+// 1 quando a legenda da geracao `g` (a que estava em vigor) baixou vazia ou
+// falhou: o servidor do addon nao entregou nada.
+int      legenda_falhou_em(unsigned g);
 int      legenda_ligada_em(unsigned geracao);
 unsigned legenda_definir_corpo_se(const char *corpo, unsigned geracao);
 int      legenda_atualizar_corpo_se(const char *corpo, unsigned geracao);

@@ -65,6 +65,7 @@ static void heroTempoInicio(int indice) {
 #include "svdesenho.h"
 #include "amigostitulo.h"
 #include "extras.h"
+#include "notasui.h"
 #include "diretor.h"
 #include "descoberta.h"
 #include "dados.h"
@@ -290,7 +291,7 @@ int home_pediu_social(void) { int v=pedidoSocial;pedidoSocial=0;return v; }
 static int pedidoGuia;
 static char guiaId[80];
 static int fileiraEhCanal(const Fileira *f) {
-  static const char *tipos[] = { "channel", "tv", "channels", "live", "iptv" };
+  static const char *tipos[] = { "channel", "tv", "channels", "live", "iptv", "sport", "sports" };
   int i;
   if (!f) return 0;
   for (i = 0; i < (int)(sizeof tipos / sizeof tipos[0]); i++)
@@ -4325,6 +4326,43 @@ static float heroMetaLinha(void) { return NV_LD_HERO_META * ajustes_hero_escala_
 static float heroSecLinha(void) {
   return (ajustes_hero_tamanho() ? fmaxf(NV_LD_HERO_SEC, BADGE_H) : NV_LD_HERO_SEC) * ajustes_hero_escala_info();
 }
+// LINHAS DE NOTAS do destaque (todas as fontes escolhidas, quebrando em ate
+// HERO_NOTAS_MAX linhas em vez de perder fonte). desenhaCopiaHero decide
+// quantas e poe aqui antes de pedir o layout; heroCopyLayout reserva a altura.
+#define HERO_NOTAS_MAX 3
+#define HERO_NOTAS_VAO 6.0f
+// As notas do destaque saem MENORES que o texto (dono, 29/11): cabem todas.
+#define HERO_NOTAS_ESC 0.78f
+static int heroLayNotas, heroLayLinha0;
+static float heroNotaLinha(void) {
+  return (BADGE_H + 6.0f) * HERO_NOTAS_ESC * ajustes_hero_escala_info();
+}
+// Quebra o plano completo (ordem da linha do titulo) em linhas de `larg`.
+static int heroQuebrarNotas(const int cru[EX_NFONTES], float larg, NotasPlano out[HERO_NOTAS_MAX]) {
+  NotasPlano todas;
+  int i, n = 0;
+  float w = 0.0f;
+  notasui_planejar(&todas, cru, 1e6f, 0.0f, NULL);
+  if (!todas.n) return 0;
+  memset(out, 0, sizeof(NotasPlano) * HERO_NOTAS_MAX);
+  for (i = 0; i < todas.n; i++) {
+    float precisa = (out[n].n ? 24.0f : 0.0f) + todas.larg[i];
+    if (out[n].n && w + precisa > larg) {
+      if (n + 1 >= HERO_NOTAS_MAX) break;   // a ultima linha encolhe (ver desenho)
+      n++; w = 0.0f; precisa = todas.larg[i];
+    }
+    out[n].fonte[out[n].n] = todas.fonte[i];
+    out[n].cru[out[n].n] = todas.cru[i];
+    out[n].larg[out[n].n] = todas.larg[i];
+    out[n].n++; w += precisa;
+  }
+  // O que nao coube nas linhas vai para a ultima, que encolhe para caber.
+  for (; i < todas.n; i++) {
+    NotasPlano *u = &out[n];
+    u->fonte[u->n] = todas.fonte[i]; u->cru[u->n] = todas.cru[i]; u->larg[u->n] = todas.larg[i]; u->n++;
+  }
+  return n + 1;
+}
 static TxtEstilo heroMetaEstilo(void) {
   int t = ajustes_hero_tamanho();
   return t == 2 ? TXT_HERO_META_GG : t == 1 ? TXT_HERO_META_G : TXT_HERO_META;
@@ -4368,7 +4406,18 @@ static HeroCopyLayout heroCopyLayout(float base, float hSin, int hasMeta,
     gap = fmaxf(0, gap - (sinopse_entrelinha(TXT_HERO_SIN, NV_LD_HERO_SIN) - NV_LD_HERO_SIN));
   p.synopsis = base - slotH * s - hSin;
   p.action = p.synopsis + hSin + btnGap;
-  p.secondary = p.synopsis - (hasSec ? (hSin > 0 ? gap : 0) + (fixed ? ANC(heroSecLinha()) : heroSecLinha()) : 0);
+  // A area secundaria: a linha de destaque/selo e, abaixo dela, as linhas de
+  // NOTAS do destaque (heroLayNotas, posta por desenhaCopiaHero antes de pedir
+  // o layout). Sem notas proprias e como sempre foi: uma linha.
+  float secH = 0.0f;
+  if (hasSec) {
+    int linhas = 0, k;
+    if (heroLayLinha0 || !heroLayNotas) { secH += heroSecLinha(); linhas++; }
+    for (k = 0; k < heroLayNotas; k++) { secH += heroNotaLinha(); linhas++; }
+    secH += (float)(linhas - 1) * HERO_NOTAS_VAO;
+    if (fixed) secH = ANC(secH);
+  }
+  p.secondary = p.synopsis - (hasSec ? (hSin > 0 ? gap : 0) + secH : 0);
   p.meta = p.secondary - (hasMeta ? ((hasSec || hSin > 0) ? gap : 0) + (fixed ? ANC(heroMetaLinha()) : heroMetaLinha()) : 0);
   // A linha de AMIGOS (quem gostou / assistiu) fica logo acima da meta.
   p.friends = p.meta - (friendsH > 0 ? gap + friendsH : 0);
@@ -4594,7 +4643,38 @@ static float desenhaCopiaHero(const CatItem *ci, int principal, float x,
   // "Mostrar notas no destaque" desligado: nem o selo, nem a nota na linha
   // secundaria (nota[0] fica 0 e temSec nao conta com ela).
   if (ajustes_hero_notas() && imdbRating > 0) { snprintf(nota, sizeof nota, "%.1f", imdbRating / 10.0f); idioma_decimal_texto(nota, ajustes_idioma()); }
-  int temSec = (destaque[0] || selo || nota[0]);
+  // TODAS AS FONTES DE NOTA NO DESTAQUE, nao so o IMDb: as mesmas que a pessoa
+  // escolheu para a linha do titulo (Ajustes > Notas no titulo), vindas do
+  // mesmo resumo por titulo que o menu do cartaz usa. So o destaque principal
+  // pede (um pedido por titulo; o fio atende o ultimo). Enquanto o resumo nao
+  // chega, fica o selo do IMDb de sempre.
+  int heroCru[EX_NFONTES];
+  int heroTemNotas = 0;
+  memset(heroCru, 0, sizeof heroCru);
+  if (ajustes_hero_notas() && ci && ci->imdb[0]) {
+    ExResumo r;
+    int f;
+    // Todo destaque desenhado pede (o que sai, a Vitrine, o principal): a fila
+    // do extras.c ignora o repetido, e o mais novo e atendido primeiro.
+    extras_resumo_pedir(ci->imdb, !strcmp(ci->tipo, "series"), ci->sinopse[0] == 0);
+    if (extras_resumo_obter(ci->imdb, &r))
+      for (f = 0; f < EX_NFONTES; f++) heroCru[f] = r.cru[f];
+    if (!heroCru[EX_IMDB] && ajustes_mdblist_fonte(EX_IMDB)) heroCru[EX_IMDB] = imdbRating;
+    for (f = 0; f < EX_NFONTES; f++)
+      if (heroCru[f] > 0 && f != EX_IMDB && ajustes_nota_titulo(f)) heroTemNotas = 1;
+  }
+  (void)principal;
+  // As notas ganham LINHAS PROPRIAS abaixo do destaque ("Continuar de onde
+  // parou", selo): no Continuar o destaque comia a linha e as notas sumiam.
+  NotasPlano heroLinhas[HERO_NOTAS_MAX];
+  int heroNLinhas = heroTemNotas
+      ? heroQuebrarNotas(heroCru, sinW / (ajustes_hero_escala_info() * HERO_NOTAS_ESC), heroLinhas)
+      : 0;
+  // ✓ ASSISTIDO no destaque (dono, 29/11): o mesmo historico do selo do cartaz.
+  int heroVisto = ci && (!strcmp(ci->tipo, "movie") || !strcmp(ci->tipo, "series")) && cat_visto(ci);
+  int heroLinha0 = destaque[0] || selo || heroVisto || (nota[0] && !heroNLinhas);
+  int temSec = heroLinha0 || heroNLinhas > 0;
+  heroLayNotas = heroNLinhas; heroLayLinha0 = heroLinha0;
 
   // "Mostrar sinopse no destaque" desligado: hSin fica 0 e o layout (heroCopyLayout)
   // recolhe o espaco — o que esta embaixo sobe, sem buraco.
@@ -4811,13 +4891,41 @@ static float desenhaCopiaHero(const CatItem *ci, int principal, float x,
         cx += badge_desenhar(cx, ySec + (heroSecLinha() / scale - BADGE_H) * 0.5f,
                              selo, BADGE_NEUTRO, a) + 14.0f;
     }
-    if (nota[0] && imdbRating > 0) {
+    if (heroVisto) {
+      char vt[48];
+      snprintf(vt, sizeof vt, "✓ %s", i18n("Assistido"));
+      if (cx + badge_largura(vt) <= x + rowW)
+        cx += badge_desenhar(cx, ySec + (heroSecLinha() / scale - BADGE_H) * 0.5f,
+                             vt, BADGE_REALCE, a) + 14.0f;
+    }
+    if (!heroNLinhas && nota[0] && imdbRating > 0) {
       float bw = badge_imdb_largura(imdbRating);
       if (cx + bw <= x + rowW)
         badge_imdb(cx, ySec + (heroSecLinha() / scale - BADGE_H) * 0.5f,
                    imdbRating, 0, a);
     }
+    // As linhas de notas, abaixo da linha do destaque (ou no lugar dela). A
+    // ultima encolhe se recebeu o que nao coube (heroQuebrarNotas).
     if (scale != 1.0f) gfx_sem_transformar();
+    // As linhas de notas, em PIXELS DE TELA e com a escala propria
+    // (HERO_NOTAS_ESC, menor que o texto: dono, 29/11 "diminui um pouco para
+    // caberem todas"). Cada linha escala em torno do proprio comeco; a ultima
+    // encolhe mais se recebeu o que nao coube.
+    { float yl = ySec + (heroLinha0 ? heroSecLinha() + HERO_NOTAS_VAO : 0.0f);
+      float esc = scale * HERO_NOTAS_ESC;
+      int k;
+      for (k = 0; k < heroNLinhas; k++) {
+        float lh = heroNotaLinha(), w = notasui_plano_largura(&heroLinhas[k], 24.0f);
+        float yc = yl + lh * 0.5f, s = esc;
+        if (w > 0.0f && w * s > sinW) { s = sinW / w; if (s < 0.45f) s = 0.45f; }
+        if (!gfx_transformado()) {
+          gfx_transformar(x, yc, s, 0, 0);
+          notasui_desenhar_linha(&heroLinhas[k], x, yc, a);
+          gfx_sem_transformar();
+        } else notasui_desenhar_linha(&heroLinhas[k], x, yc, a);
+        yl += lh + HERO_NOTAS_VAO;
+      }
+    }
   }
 
   if (sinopse[0] && (!(heroCompactoTelefone() || vitTeto > 0.0f) || hSin > 0.0f) && aCopy > 0.004f)

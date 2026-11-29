@@ -1954,6 +1954,24 @@ int main(int argc, char **argv) {
             e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
             e.window.event == SDL_WINDOWEVENT_RESTORED)
           atualizacao_retomou();
+        // A CONVERSAO DO DTS e o "quem tomou o foco" (dono, 29/11): fora de
+        // primeiro plano a marca de conversao aberta sai (desligar a TV nao vira
+        // "a fonte derrubou o app"); e a perda de foco registra QUEM esta na
+        // frente — o video seguia, mas a camada do app (legendas) sumia 34 s.
+        if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST || e.window.event == SDL_WINDOWEVENT_HIDDEN ||
+            e.window.event == SDL_WINDOWEVENT_MINIMIZED)
+          video_ciclo_primeiro_plano(0);
+        else if (e.window.event == SDL_WINDOWEVENT_SHOWN || e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                 e.window.event == SDL_WINDOWEVENT_RESTORED)
+          video_ciclo_primeiro_plano(1);
+        // Escondido (outra entrada, Home, outro app): o filme pausa e continua
+        // na volta. Foco perdido com a janela visivel: so a legenda sobe.
+        if (e.window.event == SDL_WINDOWEVENT_HIDDEN || e.window.event == SDL_WINDOWEVENT_MINIMIZED)
+          player_segundo_plano(1);
+        else if (e.window.event == SDL_WINDOWEVENT_SHOWN || e.window.event == SDL_WINDOWEVENT_RESTORED)
+          player_segundo_plano(0);
+        if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) player_foco_janela(0);
+        else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) player_foco_janela(1);
         continue;
       }
       if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND ||

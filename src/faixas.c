@@ -14,6 +14,7 @@
 #include "layout.h"
 #include "legenda.h"
 #include "mkvass.h"
+#include "mp4leg.h"
 #include "assrender.h"
 #include "ajustes.h"
 #include "catalogo.h"
@@ -23,6 +24,7 @@
 #include "plrilha.h"
 #include "legendasui.h"
 #include "legsync.h"
+#include "legenda2.h"
 #include "legauto.h"
 #include "legmemoria.h"
 #include "cacheboost.h"
@@ -107,6 +109,14 @@ static char legExternaId[24];
 // vai ao AVPlay, cujo texto o player desenha pelo onsubtitlechange (#122).
 static int legOverlay = -1, legOverlayNoGo = -1;
 
+// LEGENDA DE TEXTO EMBUTIDA NUM MP4 (mp4leg.c). Na LG a TV LISTA a faixa
+// tx3g/mov_text de um MP4 mas nao a desenha (C1/webOS 6: "Ingles" escolhido e
+// nada na tela). `legMp4` e a faixa cujo texto o mp4leg colhe por Range para o
+// overlay; a legenda da TV fica desligada. `legMp4NoGo` e a faixa em que o
+// mp4leg desistiu (MP4 fragmentado, servidor sem Range): ela volta a TV e uma
+// nova escolha dela vai direto a TV.
+static int legMp4 = -1, legMp4NoGo = -1;
+
 // Faixa embutida escolhida ANTES de a sonda do cabecalho voltar (#92, webOS
 // 25). Sem a sonda nao se sabe o codec nem o ordinal, e a 1.4.2 mandava a
 // faixa para a TV EM SILENCIO — sem log, sem aviso — e la ficava: era o "liga
@@ -171,8 +181,39 @@ static int ehPgs(const VideoFaixa *f) {
   (void)f; return 0;
 #endif
 }
+// CONVERTENDO O DTS, a legenda embutida vem do PROPRIO fluxo do conversor
+// (video.c: dts_playback_subtitle): ele ja baixa os Clusters onde as falas
+// estao. A colheita do mkvass baixaria os mesmos trechos uma segunda vez — e
+// foi essa leitura dobrada, somada aos seeks, que levou o CDN ao 429.
+// SO COM A CONVERSAO DE PE (CONVERTIDO): e quando a lista de faixas ja e a do
+// conversor (video.c refaz faixaLeg no prepared). Em PREPARANDO a lista ainda e
+// a da TV e o indice dela nao serve ao conversor.
+static int convertendoDts(void) { return video_dts_estado() == VIDEO_DTS_CONVERTIDO; }
+// SRT puro (o conversor entrega texto puro; ASS perderia estilo e posicao).
+static int ehSrt(const VideoFaixa *f) {
+  return f && (!strcmp(f->codec, "S_TEXT/UTF8") || !strcmp(f->codec, "subrip") || !strcmp(f->codec, "srt"));
+}
+// So o SRT passa ao fluxo do conversor (convertendo). PGS e ASS ficam no
+// overlay (mkvass): PGS le so os blocos pelo indice e o fluxo do conversor nao
+// desenhava o bitmap; ASS perderia estilo. O SRT vai ao conversor porque a
+// varredura do mkvass PAUSA com menos de 20 s de video a frente — e o conversor
+// so mantem ~6 s: sem isto o SRT de arquivo sem indice parava de chegar.
 static int vaiOverlay(const VideoFaixa *f) {
-  return f && (faixasmkv_overlay(f->codec, FX_TEXTO_OVERLAY) || ehPgs(f));
+  return f && !(convertendoDts() && ehSrt(f)) &&
+         (faixasmkv_overlay(f->codec, FX_TEXTO_OVERLAY) || ehPgs(f));
+}
+
+// A faixa embutida `i` e texto de um MP4 que o mp4leg colhe para o overlay?
+// Na LG as legendas que a TV lista num MP4 sao as faixas de texto do arquivo,
+// na ordem dos `trak` — o ordinal que o mp4leg espera e o proprio indice.
+static int mp4App(int i) {
+#ifdef NV_WEBOS
+  const VideoFaixa *f = video_legenda(i);
+  return f && f->numero >= 0 && i != legMp4NoGo && video_url_atual()[0] &&
+         video_fonte_mp4() && !xtream_url_limitada(video_url_atual());
+#else
+  (void)i; return 0;
+#endif
 }
 
 // O overlay do app assume a faixa embutida `i` (ordinal `ord` no arquivo): a
@@ -419,11 +460,14 @@ static int autoTroca(const char *idioma, const uint64_t *tent, int n, int voltar
   return 0;
 }
 
+static void legFalhaZerar(void);
 static void reiniciarFaixas(int preservarPrebusca) {
   legsync_definir_trocador(autoTroca);
+  legFalhaZerar();
   legExterna = -1; legExternaId[0] = 0; legOverlay = legOverlayNoGo = legOverlayEsperando = -1; aberta = 0;
   legOverlayFalhas = legOverlayRecusas = legOverlayNoGoEstado = 0; legOverlayRetomar = 0;
   legOverlayTV = legOverlayColhidos = 0;
+  legMp4 = legMp4NoGo = -1; mp4leg_parar();
   if (!preservarPrebusca) mkvass_parar();
   legenda_desligar(); legenda_pre_reiniciar();
   legAuto = 1; legAutoDesde = 0; pilZerar(); pil.espera = 0;
@@ -447,6 +491,7 @@ static int legendaAtiva(void) {
     return legExterna = -1;
   }
   if (legOverlay >= 0) return legOverlay;
+  if (legMp4 >= 0) return legMp4;
   return video_legenda_atual();
 }
 
@@ -833,6 +878,7 @@ static void escolherLegenda(int i) {
     // v1.4.7), adota o fio vivo com o que ele ja leu antes do video — parar
     // aqui jogaria isso fora.
     if (!vaiAoApp) mkvass_parar();
+    mp4leg_parar(); legMp4 = -1;
     legOverlay = -1; legOverlayEsperando = -1; legOverlayRetomar = 0; legOverlayTV = 0;
     if (i < 0)        { pilZerar(); pil.espera = 0; video_escolher_legenda(-1); legenda_desligar(); legExterna = -1; legExternaId[0] = 0;
                         legsync_primaria_outra(0); }   // F05: sem externa, sem AutoSync
@@ -857,7 +903,15 @@ static void escolherLegenda(int i) {
       // ela voltar com o par. NUNCA em silencio: cada caminho deixa uma linha
       // "[legenda] faixa N -> TV: motivo" — e a linha que faltou no #92 para
       // separar "o app desistiu" de "a TV desenha mal".
-      if (vaiAoApp)
+      if (!vaiAoApp && mp4App(i)) {
+        // MP4: a TV nao desenha a faixa de texto; o app colhe e desenha.
+        video_escolher_legenda(-1);
+        mp4leg_iniciar(video_url_atual(), video_cabecalhos(), i);
+        legMp4 = i;
+        printf("[legenda] faixa %d (%s) -> app: texto embutido de MP4 (mp4leg), ordinal %d\n",
+               i, f ? f->rotulo : "?", i);
+        fflush(stdout);
+      } else if (vaiAoApp)
         overlayAssumir(i, ord);
       else {
         const char *motivo = motivoTV(i);
@@ -926,6 +980,7 @@ static void lembrarAddon(const Legenda *l) {
 static void lembrarManual(int i) {
   LegMem e;
   int emb = video_n_legenda();
+  legFalhaZerar();   // escolha nova da pessoa: as 3 tentativas recomecam
   if (player_id_canal()[0]) return;   // canal ao vivo: nada a lembrar
   memset(&e, 0, sizeof e);
   tituloAtual(e.titulo, sizeof e.titulo);
@@ -1288,8 +1343,143 @@ static void avisarQueda(int e) {
   player_toast_ex(b, 6000, "aj_triangle-alert", 1);
 }
 
+// LEGENDA DE ADDON QUE NAO VEIO (dono, 29/11: "escolhi a legenda do addon e
+// nada apareceu"; o servidor devolvia 0 bytes). Aviso na tela e a PROXIMA do
+// mesmo idioma, ate 3 por escolha; a que falhou nao volta. Nao vai para a
+// memoria de "escolha manual": quem escolheu foi a pessoa, a troca e nossa.
+#define LEG_FALHA_MAX 3
+static int legFalhaTent;
+static unsigned legFalhaVista;
+// Identidade do link INTEIRO (legsync_hash_url): os links do AIOStreams /
+// OpenSubtitles dividem um prefixo longo, e comparar so o comeco fazia toda
+// candidata parecer "ja tentada" (revisao 29/11).
+static uint64_t legFalhaUrls[LEG_FALHA_MAX + 1];
+static void legFalhaZerar(void) { legFalhaTent = 0; legFalhaVista = 0; memset(legFalhaUrls, 0, sizeof legFalhaUrls); }
+static int legFalhaJaTentou(const char *url) {
+  int k;
+  uint64_t h = legsync_hash_url(url);
+  for (k = 0; k <= LEG_FALHA_MAX; k++) if (legFalhaUrls[k] && legFalhaUrls[k] == h) return 1;
+  return 0;
+}
+static void legendaAddonFalhou(void) {
+  int emb = video_n_legenda(), n = addons_n_legendas(), atual = legExterna - emb, k, j;
+  unsigned g = legenda_geracao();
+  const Legenda *l;
+  if (legExterna < emb || atual < 0 || atual >= n || !g || g == legFalhaVista || !legenda_falhou_em(g)) return;
+  legFalhaVista = g;
+  l = addons_legenda(atual);
+  if (!l) return;
+  if (legFalhaTent <= LEG_FALHA_MAX) legFalhaUrls[legFalhaTent] = legsync_hash_url(l->url);
+  printf("[legenda] addon nao entregou (%s, %s): tentativa %d\n", l->provedor, l->idioma, legFalhaTent + 1);
+  fflush(stdout);
+  if (legFalhaTent < LEG_FALHA_MAX) {
+    for (k = 1; k < n; k++) {
+      const Legenda *c;
+      j = (atual + k) % n;
+      c = addons_legenda(j);
+      if (!c || !c->url[0] || legFalhaJaTentou(c->url) || !ling_casa(c->idioma, l->idioma)) continue;
+      legFalhaTent++;
+      { char m[200];
+        snprintf(m, sizeof m, "%s%s%s", i18n("Subtitle didn't download: trying another"),
+                 c->provedor[0] ? " — " : "", c->provedor);
+        player_toast_ex(m, 5000, "aj_triangle-alert", 1); }
+      escolherLegenda(emb + j);
+      return;
+    }
+  }
+  player_toast_ex(i18n("Addon subtitles couldn't be downloaded right now. Try an embedded subtitle or another source."),
+                  7000, "aj_triangle-alert", 1);
+}
+// PAINEL DE INFORMACOES DO PLAYER: a secao das legendas ("#Secao" /
+// "Rotulo\tValor", como video_info_texto). Atraso e AutoSync vem do legsync.
+int faixas_info_texto(char *dst, size_t cap, int atrasoMs) {
+  size_t o = 0;
+  int a = legendaAtiva(), emb = video_n_legenda();
+  char sync[160] = "";
+  if (!dst || cap < 2) return 0;
+  dst[0] = 0;
+#define FI_ADD(...) do { if (o + 2 < cap) { int n_ = snprintf(dst + o, cap - o, __VA_ARGS__); \
+                           if (n_ > 0) o += (size_t)n_ < cap - o ? (size_t)n_ : cap - o - 1; } } while (0)
+  FI_ADD("#Subtitles\n");
+  if (a < 0) FI_ADD("Main\toff\n");
+  else if (a < emb) {
+    const VideoFaixa *f = video_legenda(a);
+    FI_ADD("Main\tembedded track %d: %s%s%s\n", a + 1, f ? f->rotulo : "?",
+           f && f->codec[0] ? " · " : "", f ? f->codec : "");
+    FI_ADD("Drawn by\t%s\n", a == legOverlay ? "the app (read ahead from the file)"
+           : a == legMp4 ? "the app (MP4 text)" : convertendoDts() ? "the app (from the DTS converter's stream)"
+           : "the TV");
+  } else {
+    const Legenda *l = addons_legenda(a - emb);
+    FI_ADD("Main\taddon: %s · %s\n", l && l->provedor[0] ? l->provedor : "?", l && l->idioma[0] ? l->idioma : "?");
+    if (l && l->arquivo[0]) FI_ADD("Release\t%s\n", l->arquivo);
+    FI_ADD("Drawn by\tthe app\n");
+    if (legenda_falhou_em(legenda_geracao())) FI_ADD("Download\tfailed (server sent nothing)\n");
+  }
+  FI_ADD("Delay\t%+.2f s\n", atrasoMs / 1000.0);
+  { LegSyncVisao v = legsync_visao(0);
+    legsync_texto_simples(&v, sync, sizeof sync);
+    FI_ADD("Auto-sync\t%s\n", sync[0] ? sync : "idle"); }
+  FI_ADD("Second subtitle\t%s\n", legenda2_identidade() && legenda2_identidade()[0] ? legenda2_identidade() : "off");
+  if (legenda2_identidade() && legenda2_identidade()[0])
+    FI_ADD("Second delay\t%+.2f s\n", legenda2_offset_total() / 1000.0);
+#undef FI_ADD
+  return (int)o;
+}
 void faixas_atualizar(float dt, Uint32 agora) {
   if (aberta && modo && coluna == 1) legendasui_atualizar(dt);
+  legendaAddonFalhou();
+  // Entrou ou saiu da conversao do DTS: a legenda embutida em uso troca de
+  // caminho (fluxo do conversor <-> overlay/TV), sem a pessoa fazer nada.
+  // So na ENTRADA (conversao de pe, lista do conversor pronta). A faixa e
+  // achada pelo ORDINAL no arquivo, que a lista da TV e a do conversor
+  // compartilham. Na saida (recuo ao player da TV) a escolha automatica da
+  // carga nova ja religa a legenda.
+  // NA SAIDA (recuo da conversao ao player da TV, revisao 29/11): a carga nova
+  // vem com a legenda desligada e a escolha automatica nao religa o que a
+  // pessoa escolheu a mao. O mesmo ordinal volta assim que a lista da TV e a
+  // sonda estiverem prontas (ate 30 s); se algo ja estiver ligado, nao mexe.
+  { static int ordVoltar = -1;
+    static Uint32 voltarAte;
+    if (ordVoltar >= 0 && !convertendoDts()) {
+      if ((Sint32)(agora - voltarAte) >= 0 || legendaAtiva() >= 0) ordVoltar = -1;
+      else if (video_mkv_sondado() != 0 && video_n_legenda() > 0) {
+        int i, n = video_n_legenda();
+        for (i = 0; i < n; i++)
+          if (video_legenda_ordinal_mkv(i) == ordVoltar) {
+            printf("[legenda] conversao do DTS acabou: SRT (ordinal %d) volta, faixa %d\n", ordVoltar, i);
+            fflush(stdout);
+            escolherLegenda(i);
+            break;
+          }
+        ordVoltar = -1;
+      }
+    }
+  { static int convVisto, ordAntes = -1, srtAntes, ordConv = -1;
+    int c = convertendoDts();
+    if (!c) {
+      int a = legendaAtiva(), emb = video_n_legenda();
+      if (a >= 0 && a < emb) { ordAntes = video_legenda_ordinal_mkv(a); srtAntes = ehSrt(video_legenda(a)); }
+      else ordAntes = -1;
+    }
+    if (c != convVisto) {
+      convVisto = c;
+      if (!c && ordConv >= 0) { ordVoltar = ordConv; voltarAte = agora + 30000u; ordConv = -1; }
+      if (c && ordAntes >= 0 && srtAntes) ordConv = ordAntes;
+      if (c && ordAntes >= 0 && srtAntes) {
+        int i, n = video_n_legenda();
+        for (i = 0; i < n; i++)
+          if (video_legenda_ordinal_mkv(i) == ordAntes && ehSrt(video_legenda(i))) {
+            printf("[legenda] conversao do DTS de pe: SRT (ordinal %d) passa ao fluxo do conversor (faixa %d)\n",
+                   ordAntes, i);
+            fflush(stdout);
+            escolherLegenda(i);
+            break;
+          }
+      }
+    } } }
+  { char aviso[200];
+    if (legsync_aviso_consumir(aviso, sizeof aviso)) player_toast_ex(aviso, 8000, "aj_triangle-alert", 1); }
   // #202: the platform refused the speed (LG/.tpk answer after the request):
   // the row is gone and playback is back at 1x; say it once.
   if (velPedidaUi != VEL_NORMAL && !video_velocidade_suportada()) {
@@ -1317,6 +1507,13 @@ void faixas_atualizar(float dt, Uint32 agora) {
   legendaAutomatica(agora);
   if (!legAuto) legenda_pre_descartar("automatica encerrada");
   pilAtualizar(agora);
+  // mp4leg desistiu (MP4 fragmentado, servidor sem Range, recusa definitiva):
+  // a faixa volta a TV, que ao menos a lista, e nao e tentada de novo.
+  if (legMp4 >= 0 && mp4leg_estado() >= MP4LEG_NOGO) {
+    printf("[legenda] faixa %d: mp4leg desistiu (estado %d) -> TV\n", legMp4, mp4leg_estado());
+    fflush(stdout);
+    legMp4NoGo = legMp4; video_escolher_legenda(legMp4); legMp4 = -1; mp4leg_parar();
+  }
   // Recuo vencido: a MESMA faixa de novo. O overlay nao foi desligado — o que
   // ja estava colhido continua na tela, e o fio novo retoma do sidecar parcial.
   if (legOverlay >= 0 && legOverlayRetomar && (Sint32)(agora - legOverlayRetomar) >= 0) {
@@ -2154,6 +2351,7 @@ void faixas_escolher_externa(const Legenda *l) {
   if (!l || !l->url[0]) return;
   legAuto = 0;
   mkvass_parar();
+  mp4leg_parar(); legMp4 = -1;
   legOverlay = -1; legOverlayEsperando = -1; legOverlayRetomar = 0; legOverlayTV = 0;
   video_escolher_legenda(-1);
   legsync_primaria_externa(l->url, legenda_idioma(l->idioma, l->arquivo), l->provedor);   // F05: carrega e vira documento do AutoSync
