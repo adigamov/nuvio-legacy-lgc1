@@ -430,6 +430,13 @@ static int epEscolher(int k, int t, int e, int *doInicio) {
   if (retoma) EP_OPC(EPO_RETOMAR, iS, "Retomar", "pl_rotate-ccw");
   else EP_OPC(EPO_COMECO, iS, "Assistir do começo", "pl_rotate-ccw");
 #undef EP_OPC
+  if (retoma) {   // "Retomar: S3E6 · 19:02" — o ponto de onde volta
+    char *r = rot[epEscN - 1];
+    size_t ln = strlen(r);
+    int s = (int)(epEscSeg > 0.0 ? epEscSeg : 0.0);
+    if (s >= 3600) snprintf(r + ln, sizeof rot[0] - ln, " \xC2\xB7 %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else snprintf(r + ln, sizeof rot[0] - ln, " \xC2\xB7 %d:%02d", s / 60, s % 60);
+  }
   // Em foco: visto e com ponto antes dos 90% -> retomar; visto -> o proximo;
   // nao visto -> ele mesmo.
   padrao = epEscN - 1;

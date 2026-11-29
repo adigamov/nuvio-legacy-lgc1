@@ -102,6 +102,9 @@ The fork is based on upstream `master` at commit `7cac4f25d` (version 2.0.8).
     beginning" is offered only when resuming would start past 90% of the
     runtime.
 
+  Each option names its episode, and Resume also shows the time it resumes
+  from, for example `Resume: S3E6 · 19:02`.
+
   Trakt history counts as watched. Which option is highlighted depends on the
   episode you picked:
   - **Watched, with a saved position under 90%:** Resume.
@@ -122,22 +125,16 @@ Releases are on this fork's [Releases page](../../releases). Install the `.ipk`
 the same way as upstream: with Developer Mode and `ares-install`, or with
 webOS Dev Manager.
 
-> **Important: the released `.ipk` has no API keys built in.** Upstream bakes the
-> following keys into the binary at build time, from `local.properties`:
+> **About API keys.** The released `.ipk` is built the same way as upstream's
+> release. It contains the same app keys that upstream's public 2.0.8 `.ipk`
+> ships: the Nuvio account service, Trakt, Simkl and TMDB. Sign-in, sync and
+> metadata therefore work as they do upstream. These are app keys, not anyone's
+> personal account data.
 >
-> - Nuvio account (Supabase)
-> - Trakt
-> - Simkl
-> - TMDB
-> - Seekr
->
-> This fork does not publish anyone's keys. In the released package, every
-> feature that needs those keys does not work: signing in to a Nuvio account,
-> Trakt and Simkl sync, and TMDB metadata.
->
-> For a fully working build, build it yourself with your own `local.properties`.
-> See [Building](#building) in the upstream README below. The
-> LG build is `tools/arm.sh --ipk --build`.
+> The keys are **not** in this repository. `local.properties` stays out of git.
+> To build it yourself, supply your own `local.properties` (see
+> [Building](#building) in the upstream README below). The LG build is
+> `tools/arm.sh --ipk --build`.
 
 ---
 
