@@ -1,3 +1,4 @@
+#include "animereparo.h"
 #include "animeep.h"
 #include "syncprog.h"
 #include "vistoep.h"
@@ -102,7 +103,7 @@ int syncprog_puxar_sessao(int perfil, uint64_t sessao) {
     const char *f = js_fim(p);
     ProgRegistro *d = &novo[k];
     double pos, dur;
-    char id[40];
+    char id[40], reparo[48] = "";
     if (!js_texto(p, f, "content_id", id, sizeof id) || !id[0]) continue;
     // O web aceita position_ms/duration_ms e position/duration; os primeiros
     // ganham quando existem, porque os segundos ja vem em milissegundos nesta
@@ -128,7 +129,15 @@ int syncprog_puxar_sessao(int perfil, uint64_t sessao) {
     if (d->temporada < 0) d->temporada = 0;
     // Episodio do Kitsu gravado como temporada por outro app (animeep.h):
     // traduzido; sem a resposta ainda, a linha espera a proxima leitura.
-    if (animeep_corrigir(d->contentId, &d->temporada, &d->episodio) < 0) continue;
+    { int t0 = d->temporada, e0 = d->episodio,
+          k = animeep_corrigir(d->contentId, &d->temporada, &d->episodio);
+      if (k < 0) continue;
+      if (k > 0) {
+        // The account keeps the bad row: remember its server key so
+        // animereparo can rewrite it (animereparo.h).
+        if (!js_texto(p, f, "progress_key", reparo, sizeof reparo) || !reparo[0])
+          prog_chave(reparo, sizeof reparo, d->contentId, t0, e0);
+      } }
     snprintf(d->tipo, sizeof d->tipo, "%s", d->episodio > 0 ? "series" : "movie");
     // A chave e SEMPRE recalculada, nunca copiada do servidor: uma linha antiga
     // escrita por este mesmo app trazia "tt123:4:9" em progress_key, e adotar
@@ -138,6 +147,7 @@ int syncprog_puxar_sessao(int perfil, uint64_t sessao) {
     d->durSeg = dur;
     d->lastWatchedMs = lerInstanteMs(p, f);
     d->pendente = 0;
+    if (reparo[0]) animereparo_anotar_progresso(perfil, reparo, d);
     k++;
   }
   free(r);

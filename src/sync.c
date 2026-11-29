@@ -1,4 +1,5 @@
 void servidores_esquecer_todos(void);   // servidores.c: wipe every profile's token
+#include "animereparo.h"
 #include "sync.h"
 #include <time.h>
 #include "sessao.h"
@@ -1830,6 +1831,9 @@ void sync_passo(unsigned agoraMs) {
     unsigned rev = contalib_vistos_revisao();
     if (contalib_ler_vistos(vistosBlob) > 0 && !trakt_ativo())
       contalib_aplicar_vistos();
+    // Anime rows saved with the Kitsu id as the season: rewritten in the
+    // account so other Nuvio apps can place them (animereparo.h).
+    animereparo_rodar();
     free(vistosBlob); vistosBlob = NULL; temVistosBlob = 0;
     // O "a seguir" da conta (issue #199) sai destes vistos. Vistos novos e
     // sem Trakt/Simkl no ar: a fileira e refeita, senao so o ciclo seguinte
