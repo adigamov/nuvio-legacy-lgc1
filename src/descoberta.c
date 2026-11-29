@@ -3028,6 +3028,23 @@ static int registroAnime(ProgRegistro *r) {
   }
   return 1;
 }
+// PAUSADO SUPERADO (LG C1 fork, 29/11): um episodio parado no meio deixa de
+// ser "onde voce esta" quando um episodio POSTERIOR da mesma serie foi visto
+// DEPOIS dele. Overgeared tinha S1E4 a 94% (24/11, da conta) e S1E5/S1E6
+// vistos em 27-28/11: o E4 tomava o lugar da serie e o "a seguir" S1E7 caia
+// fora ("ja pausada"). O app oficial fica com o evento mais recente da obra.
+static int pausadoSuperado(const ProgRegistro *regs, int k, const ProgRegistro *r) {
+  int j;
+  if (r->episodio <= 0) return 0;
+  for (j = 0; j < k; j++) {
+    const ProgRegistro *o = &regs[j];
+    if (o == r || o->perfil != r->perfil || o->episodio <= 0 || strcmp(o->contentId, r->contentId)) continue;
+    if (o->lastWatchedMs <= r->lastWatchedMs) continue;
+    if (o->temporada > r->temporada ||
+        (o->temporada == r->temporada && o->episodio > r->episodio)) return 1;
+  }
+  return 0;
+}
 static int continuarLocal(CatItem *saida, int max) {
   ProgRegistro *regs = contRegs;
   int k, i, n = 0;
@@ -3048,6 +3065,7 @@ static int continuarLocal(CatItem *saida, int max) {
     if (r->lastWatchedMs > 0 && r->lastWatchedMs < corte) continue;
     p = r->posSeg / r->durSeg;
     if (!prog_inicio_continuar(r, ajustes_cw_minimo()) || p * 100.0 >= ajustes_cw_concluido()) continue;
+    if (pausadoSuperado(regs, k, r)) continue;
     // Uma serie com varios episodios gravados entra UMA vez, no mais recente.
     for (j = 0; j < n; j++) {
       size_t L = idbase_len(saida[j].imdb);   // "kitsu:41370" inteiro, nao "kitsu"

@@ -1497,6 +1497,17 @@ static int mesmaCopiaEm(const CatItem *v, int a, int b) {
 }
 static int mesmaCopia(int a, int b) { return mesmaCopiaEm(itens, a, b); }
 
+// THE UP-NEXT CARD IS NOT PULLED BACK BY AN OLDER EPISODE (LG C1 fork, 29/11).
+// A sync row for an episode BEFORE the one an up-next card points to (the
+// card is at 0%: nobody started it) is history, not "where you are". Applied
+// here it turned Overgeared's S1E7 up-next card into S1E4 at 94% (an old row
+// from the account): the card took itself for finished and left the row.
+// espalharEm has the same rule for progress from disk (aSeguirAdiante).
+static int aSeguirAdianteSemHora(const CatItem *item, int t, int e) {
+  return !strcmp(item->tipo, "series") && item->progresso == 0 && e > 0 &&
+         item->episodio > 0 &&
+         (item->temporada > t || (item->temporada == t && item->episodio > e));
+}
 void cat_aplicar_progresso(int indice, double posSeg, double durSeg, int temporada, int episodio) {
   int j;
   if (durSeg <= 1.0) return;
@@ -1504,9 +1515,10 @@ void cat_aplicar_progresso(int indice, double posSeg, double durSeg, int tempora
   catTravar();
   indice = normalizarIndice(indice);
   if (indice < 0) { pthread_mutex_unlock(&pubTrava); return; }
-  aplicarUm(indice, posSeg, durSeg, temporada, episodio);
+  if (!aSeguirAdianteSemHora(&itens[indice], temporada, episodio))
+    aplicarUm(indice, posSeg, durSeg, temporada, episodio);
   for (j = 0; j < n; j++)
-    if (mesmaCopia(indice, j)) {
+    if (mesmaCopia(indice, j) && !aSeguirAdianteSemHora(&itens[j], temporada, episodio)) {
       aplicarUm(j, posSeg, durSeg, temporada, episodio);
       itens[j].retomadoMs = itens[indice].retomadoMs;
     }
