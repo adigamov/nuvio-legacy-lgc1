@@ -1,3 +1,4 @@
+#include "animeep.h"
 #include "syncprog.h"
 #include "vistoep.h"
 #include "progresso.h"
@@ -125,6 +126,9 @@ int syncprog_puxar_sessao(int perfil, uint64_t sessao) {
       if (d->episodio <= 0) { d->temporada = tI; d->episodio = eI; } }
     if (d->episodio <= 0) { d->temporada = 0; d->episodio = 0; }
     if (d->temporada < 0) d->temporada = 0;
+    // Episodio do Kitsu gravado como temporada por outro app (animeep.h):
+    // traduzido; sem a resposta ainda, a linha espera a proxima leitura.
+    if (animeep_corrigir(d->contentId, &d->temporada, &d->episodio) < 0) continue;
     snprintf(d->tipo, sizeof d->tipo, "%s", d->episodio > 0 ? "series" : "movie");
     // A chave e SEMPRE recalculada, nunca copiada do servidor: uma linha antiga
     // escrita por este mesmo app trazia "tt123:4:9" em progress_key, e adotar

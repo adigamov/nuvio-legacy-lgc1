@@ -100,6 +100,7 @@
 #include "catalogo.h"
 #include "iconeapp.h"
 #include "descoberta.h"
+#include "animeep.h"
 #include "trakt.h"
 #include "player.h"
 #include "retomamorna.h"
@@ -1755,6 +1756,9 @@ int main(int argc, char **argv) {
   plex_ligar_aos_addons();   // Plex: server file as one more source on matching titles
   // Ajustes tambem sao do USUARIO, nao do pacote.
   ajustes_dir(dirDados);
+  // Kitsu episodes saved as seasons (animeep.h): rebuild Continue Watching
+  // as soon as the Kitsu catalog answers.
+  animeep_ao_resolver(desc_refazer_continuar);
   ajustes_migrar_escopo();   // 2.1: cada perfil parte do que esta TV usa hoje (uma vez, com backup)
   // Icone do app (apoiadores): a arte vem do pacote; o alias do launcher do
   // Android e a abertura do .wgt seguem o que ficou gravado (idempotente).

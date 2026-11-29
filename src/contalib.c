@@ -1,3 +1,4 @@
+#include "animeep.h"
 #include "contalib.h"
 #define NV_DUBLE_SESSAO
 #define NV_DUBLE_CONTAPEND
@@ -471,10 +472,14 @@ int contalib_aplicar_vistos(void) {
   int i, j, k = 0, ke = 0, nBarrado = 0, jornal = 0;
   memset(&total, 0, sizeof total);
   for (i = 0; i < nVistos; i++) {
-    if (!vistos[i].id[0]) continue;
+    ContaVisto cv = vistos[i];   // translated copy; the shared list stays as pulled
+    if (!cv.id[0]) continue;
+    // Episodio do Kitsu gravado como temporada (animeep.h): traduzido na
+    // propria linha; sem resposta ainda, fica de fora desta aplicacao.
+    if (animeep_corrigir(cv.id, &cv.temporada, &cv.episodio) < 0) continue;
     // DESMARCADO NESTA TV depois desta linha: ela nao re-marca (contapend.h).
-    if (vistoOculto && vistoOculto(vistos[i].id, vistos[i].temporada,
-                                   vistos[i].episodio, vistos[i].vistoMs)) {
+    if (vistoOculto && vistoOculto(cv.id, cv.temporada,
+                                   cv.episodio, cv.vistoMs)) {
       jornal++;
       continue;
     }
@@ -483,7 +488,7 @@ int contalib_aplicar_vistos(void) {
     // (PLANO-CONTA-SYNC.md secao 1.5) e eram lidos e descartados aqui: o
     // `continue` abaixo pulava a linha inteira. E por isso que o app nunca
     // soube quais episodios a pessoa viu, so quais SERIES.
-    if (vistos[i].temporada > 0 || vistos[i].episodio > 0) {
+    if (cv.temporada > 0 || cv.episodio > 0) {
       // Watched intent remains in the journal after confirmation and pruning.
       // Its gate above rejects stale rows; vistoep_fonte also checks the
       // separate unmark evidence when that gate is absent or has no entry.
@@ -491,20 +496,20 @@ int contalib_aplicar_vistos(void) {
       VistoFonte um;
       memset(&um, 0, sizeof um);
       int estado = contapend_estado ?
-          contapend_estado(vistos[i].id, vistos[i].tipo, vistos[i].temporada, vistos[i].episodio,
-                           vistos[i].vistoMs, -1) : 1;
+          contapend_estado(cv.id, cv.tipo, cv.temporada, cv.episodio,
+                           cv.vistoMs, -1) : 1;
       if (estado < 0) estado = 1;
-      vistoep_fonte(vistos[i].id, vistos[i].temporada, vistos[i].episodio,
-                    estado, vistos[i].vistoMs, &um);
+      vistoep_fonte(cv.id, cv.temporada, cv.episodio,
+                    estado, cv.vistoMs, &um);
       if (!estado) um.bloqueados++;
       total.vistos += um.vistos;
       total.venceu += um.venceu;
       if (um.bloqueados) {
         total.bloqueados++;
-        for (j = 0; j < nBarrado && strcmp(barrado[j].id, vistos[i].id); j++) {}
+        for (j = 0; j < nBarrado && strcmp(barrado[j].id, cv.id); j++) {}
         if (j == nBarrado && nBarrado < CL_BARRADOS_LOG) {
           memset(&barrado[j], 0, sizeof barrado[j]);
-          snprintf(barrado[j].id, sizeof barrado[j].id, "%s", vistos[i].id);
+          snprintf(barrado[j].id, sizeof barrado[j].id, "%s", cv.id);
           nBarrado++;
         }
         if (j < nBarrado) {
@@ -517,7 +522,7 @@ int contalib_aplicar_vistos(void) {
       ke++;
       continue;
     }
-    cat_historico_definir_id(vistos[i].id, vistos[i].tipo, 1);
+    cat_historico_definir_id(cv.id, cv.tipo, 1);
     k++;
   }
   if (k) printf("[visto] marcado por conta-importacao pos=0 dur=0 assistido=0s n=%d titulos (sem reproducao local)\n", k);
@@ -595,9 +600,13 @@ int contalib_sementes_de(const ContaVisto *v, int n, ContaSemente *saida, int ma
   // obra foi vista", nao onde a pessoa parou. O content_type nao entra: linha
   // com temporada e episodio e episodio, venha rotulada como vier.
   for (i = 0; i < n; i++)
-    // Temporada impossivel (id de anime no lugar dela, de outro app): fora.
-    if (v[i].id[0] && v[i].temporada > 0 && v[i].temporada <= 3000 && v[i].episodio > 0)
-      ep[nEp++] = v[i];
+    if (v[i].id[0] && v[i].temporada > 0 && v[i].episodio > 0) {
+      ContaVisto c = v[i];
+      // Episodio do Kitsu gravado como temporada (animeep.h): traduzido; sem
+      // resposta ainda, ou sem traducao, nao vira semente de "a seguir".
+      if (animeep_corrigir(c.id, &c.temporada, &c.episodio) < 0 || c.temporada > 3000) continue;
+      ep[nEp++] = c;
+    }
   qsort(ep, (size_t)nEp, sizeof *ep, porSerieEpisodio);
   for (i = 0; i < nEp; ) {
     int j = i, a, prox, k;

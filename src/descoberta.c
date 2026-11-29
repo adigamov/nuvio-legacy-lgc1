@@ -1,3 +1,4 @@
+#include "animeep.h"
 #include "arteurl.h"
 #include "descoberta.h"
 #include "dados.h"
@@ -3016,6 +3017,17 @@ static ProgRegistro contRegs[PROG_MAX];
 // serie sumia do Continuar assistindo. Temporada por ano (2024) ainda passa.
 #define CW_TEMPORADA_MAX 3000
 static int temporadaImpossivel(int t) { return t > CW_TEMPORADA_MAX; }
+// Registro de progresso com episodio do Kitsu no lugar da temporada
+// (animeep.h): a copia traduzida em `r`. 0 = ainda sem resposta (fica fora).
+static int registroAnime(ProgRegistro *r) {
+  int t = r->temporada, e = r->episodio, k = animeep_corrigir(r->contentId, &t, &e);
+  if (k < 0) return 0;
+  if (k > 0) {
+    r->temporada = t; r->episodio = e;
+    prog_chave(r->chave, sizeof r->chave, r->contentId, t, e);
+  }
+  return 1;
+}
 static int continuarLocal(CatItem *saida, int max) {
   ProgRegistro *regs = contRegs;
   int k, i, n = 0;
@@ -3024,6 +3036,9 @@ static int continuarLocal(CatItem *saida, int max) {
   // ficava sem lugar.
   const long long corte = (long long)time(NULL) * 1000LL - 60LL * 24 * 3600 * 1000;
   k = prog_ler(regs, PROG_MAX);
+  { int a, w = 0;   // anime: Kitsu episode saved as the season (animeep.h)
+    for (a = 0; a < k; a++) if (registroAnime(&regs[a])) regs[w++] = regs[a];
+    k = w; }
   for (i = 0; i < k && n < max; i++) {
     const ProgRegistro *r = &regs[i];
     CatItem *d;
@@ -3275,6 +3290,9 @@ static void ajustarASeguir(CatItem *it) {
 static int filtrarRemoto(CatItem *v, int n, int (*aSeguir)(const char *),
                          int *fora) {
   int i, w, k = prog_ler(contRegs, PROG_MAX);
+  { int a, m = 0;   // anime: Kitsu episode saved as the season (animeep.h)
+    for (a = 0; a < k; a++) if (registroAnime(&contRegs[a])) contRegs[m++] = contRegs[a];
+    k = m; }
   for (i = 0, w = 0; i < n; i++) {
     // "A SEGUIR" (issue #66) entra com 0%: e o proximo episodio de uma serie
     // cujo ultimo terminou. Nao e "pausado", mas e "continuar".
