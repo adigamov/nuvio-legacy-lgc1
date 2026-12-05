@@ -105,10 +105,6 @@ static int detalheRetrato(void) {
   return 0;
 #endif
 }
-// Notas na linha propria (abaixo da de meta): alvo do quadro e o valor que o
-// layout usa, deslizando 0..1. Ver "SEGUNDA LINHA".
-static float notas2Alvo, notas2Vis;
-#define NV_DETW2_NOTAS2_GAP 12.0f
 static float larguraTextoHero(void) {
   return detalheRetrato() ? fminf(NV_DETW2_TEXTO_W, NV_TELA_W - 192.0f) : NV_DETW2_TEXTO_W;
 }
@@ -315,6 +311,10 @@ static int  focoAmigos = 0;
 static int  pedAmigos = 0;
 static int  pedExplorar = 0;   // circular "Explorar": o roteador abre a toca neste titulo
 #define DET_PTR_AMIGOS 99
+#define DET_PTR_SINOPSE 98
+// "Ler sinopse" do hero na ordem de PC em foco (nivel 0), e se ha o que ler.
+static int  focoSinopse = 0, sinCortadaPc = 0;
+static int  heroOrdemPc(void);
 #define NV_DETW_AMIGOS_H   76.0f
 #define NV_DETW_AMIGOS_GAP 18.0f
 static int  amigosDoTitulo(AmigosTitulo *t) {
@@ -1574,7 +1574,7 @@ static void abrirInterno(const HomeItem *it) {
   trocaarte_fechar();
   audAberta = 0; audTempAberta = -1; audTempVista = -1; frasesAberta = 0;
   item = *it;
-  aberto = 1; saindo = 0; nivel = 0; botao = 0; focoAmigos = 0;
+  aberto = 1; saindo = 0; nivel = 0; botao = 0; focoAmigos = 0; focoSinopse = 0;
   amtui_fechar();
   detmais_zerar();
   heroReiniciar();
@@ -3092,7 +3092,10 @@ static void detail_evento_(const SDL_Event *e) {
     if (!okDesceEm) return;
     dur = ponteiro_ok_longo() ? NV_HOLD_MS : SDL_GetTicks() - okDesceEm;
     okDesceEm = 0;
-    if (nivel == 0 && focoAmigos) {
+    if (nivel == 0 && focoSinopse) {
+      const CatItem *ci = cat_item(idx);
+      sinopse_abrir(ci ? ci->titulo : "", sinopseDe(idx));
+    } else if (nivel == 0 && focoAmigos) {
       // A lista do que cada amigo achou, AQUI (dono, 06/10/2026), e nao mais a
       // aba Atividade do painel — que repetia so "viu".
       AmigosTitulo at;
@@ -3327,6 +3330,15 @@ static void detail_evento_(const SDL_Event *e) {
     } else if (k == SDLK_DOWN && !(carro && !carCheia)) {
       AmigosTitulo at;
       if (amigosDoTitulo(&at)) { focoAmigos = 1; return; }
+    }
+    // "Ler sinopse" (ordem de PC): Cima dos botoes para nele; Baixo volta aos
+    // botoes; Cima de novo segue para o de sempre (nota, relogio).
+    if (focoSinopse) {
+      if (k == SDLK_DOWN) { focoSinopse = 0; return; }
+      if (k != SDLK_UP) return;
+      focoSinopse = 0;
+    } else if (k == SDLK_UP && heroOrdemPc() && sinCortadaPc && !e->key.repeat) {
+      focoSinopse = 1; return;
     }
     if (k == SDLK_UP && reacao_detalhe_abrir(cat_item(idx))) return;
     // #407: Up focuses the clock; only OK opens its panel.
@@ -4649,6 +4661,179 @@ static void esqueletoSinopse(float x, float y, float a) {
 #pragma push_macro("NV_DETW2_X")
 #undef NV_DETW2_X
 #define NV_DETW2_X (ANC(96.0f) + heroDx)
+
+// --- HERO NA ORDEM DO APP DE PC (LG C1 fork, 29/11, dono) --------------------
+// Paisagem fora do carrossel. Tres linhas acima da sinopse:
+//   1  ano · temporadas · duracao  [classificacao]      · % assistido
+//   2  as NOTAS, em TEXTO: nome da fonte em cinza + valor em branco forte
+//      ("IMDb 8.3   TMDB 85%   RT Critics 89%"). Os logotipos minusculos
+//      (TMDB em tres linhas, o circulo do Trakt, a pipoca) nao se liam a 3 m e
+//      nao diziam qual era qual.
+//   3  os generos, separados por "•".
+#define PC_MAIS_H     36.0f   // "Ler sinopse ▾"
+#define PC_LINHA_GAP  12.0f
+static int heroOrdemPc(void) { return !detalheRetrato() && !carro; }
+// Nome curto e legivel de cada fonte (marca, sem traducao).
+static const char *rotuloNotaPc(int f) {
+  switch (f) {
+    case EX_IMDB:       return "IMDb";
+    case EX_TMDB:       return "TMDB";
+    case EX_TRAKT:      return "Trakt";
+    case EX_TOMATOES:   return "RT Critics";
+    case EX_AUDIENCE:   return "RT Audience";
+    case EX_METACRITIC: return "Metacritic";
+    case EX_METAUSER:   return "Metacritic Users";
+    case EX_LETTERBOXD: return "Letterboxd";
+    case EX_MAL:        return "MAL";
+    case EX_EBERT:      return "Ebert";
+    case EX_MDBSCORE:   return "MDBList";
+    default:            return nf_nome(f);
+  }
+}
+// Cor da marca de cada fonte, clareada onde a original some sobre o cinza do
+// chip (o azul escuro do MAL, o vermelho do Trakt).
+static void corMarcaPc(int f, int *r, int *g, int *b) {
+  int c;
+  switch (f) {
+    case EX_IMDB:       c = 0xF5C518; break;   // amarelo IMDb
+    case EX_TMDB:       c = 0x01D2FF; break;   // azul-ciano TMDB
+    case EX_TRAKT:      c = 0xFF4D4D; break;   // vermelho Trakt
+    case EX_TOMATOES:   c = 0xFF6A3D; break;   // tomate
+    case EX_AUDIENCE:   c = 0xFFB833; break;   // pipoca
+    case EX_METACRITIC: c = 0x66CC33; break;   // verde Metacritic
+    case EX_METAUSER:   c = 0x9BE070; break;
+    case EX_LETTERBOXD: c = 0x40E07A; break;   // verde Letterboxd
+    case EX_MAL:        c = 0x7E9CF0; break;   // azul MAL, clareado
+    case EX_EBERT:      c = 0xE0C060; break;
+    case EX_MDBSCORE:   c = 0x9BD4FF; break;
+    default:            c = 0xE6E6E6; break;
+  }
+  *r = (c >> 16) & 255; *g = (c >> 8) & 255; *b = c & 255;
+}
+// Duracao de UM episodio da serie: a do episodio do botao (ou o primeiro).
+static void duracaoEpisodioPc(char *dst, size_t n) {
+  int t = 0, e = 0, i, q = cat_n_episodios(idx);
+  const CatEp *achou = NULL;
+  dst[0] = 0;
+  if (!episodioAlvo(&t, &e, NULL)) t = e = -1;
+  for (i = 0; i < q; i++) {
+    const CatEp *ep = cat_episodio(idx, i);
+    if (!ep || !ep->duracao[0]) continue;
+    if (!achou) achou = ep;
+    if (ep->temporada == t && ep->episodio == e) { achou = ep; break; }
+  }
+  if (achou) desc_duracao_txt(achou->duracao, dst, n);
+}
+static void heroMetaPc(float a, const char *ano, const char *dur,
+                       float yA, float yN, float yG) {
+  const float vao = NV_DETW2_SEP * 2 + NV_DETW2_PONTO_D, limite = NV_DETW2_X + larguraTextoHero();
+  const CatItem *ci = cat_item(idx);
+  float x = NV_DETW2_X, yc = yA + NV_DETW2_M1_H * 0.5f;
+  int algo = 0;
+  char buf[96];
+  // 1: ano · temporadas · duracao [classificacao]
+  #define PC_ITEM(TXT_) do { TxtLinha l_ = txt_linha(TXT_DET_META_FORTE, (TXT_), 255, 255, 255, 255); \
+    if (algo) { desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a); x += vao; }                       \
+    txt_desenhar_alpha(l_, x, yc - l_.h * 0.5f, a); x += l_.w; algo = 1; } while (0)
+  if (ano && ano[0]) PC_ITEM(ano);
+  if (ehSerie()) {
+    int nt = nTemps();
+    if (nt > 0) {
+      snprintf(buf, sizeof buf, i18n(nt == 1 ? "%d temporada" : "%d temporadas"), nt);
+      PC_ITEM(buf);
+    }
+    duracaoEpisodioPc(buf, sizeof buf);
+    if (buf[0]) PC_ITEM(buf);
+  } else if (dur && dur[0]) PC_ITEM(dur);
+  #undef PC_ITEM
+  { const char *cert = extras_ficha_classificacao();
+    if ((!cert || !cert[0]) && ci) cert = ci->classificacao;
+    if (cert && cert[0]) {
+      TxtLinha l = txt_linha(TXT_DET_META2, cert, 225, 225, 225, 255);
+      GfxRect r = { x + (algo ? 22.0f : 0.0f), yc - 18.0f, (float)l.w + 24.0f, 36.0f };
+      gfx_anel(r, 0.22f, 2.0f, 0.75f, 0.75f, 0.75f, a);
+      txt_desenhar_alpha(l, r.x + 12.0f, yc - l.h * 0.5f, a);
+      x = r.x + r.w; algo = 1;
+    } }
+  if (ehSerie()) {
+    int vis = 0, exib = 0;
+    if (extras_progresso_serie(&vis, &exib) && exib > 0) {
+      int p100 = (vis * 200 + exib) / (exib * 2);
+      TxtLinha lp;
+      snprintf(buf, sizeof buf, i18n("%d%% assistido · %d de %d"), p100, vis, exib);
+      lp = txt_linha(TXT_DET_SIN, buf, 179, 179, 179, 255);
+      if (x + vao + lp.w <= limite) {
+        if (algo) { x += 8.0f; desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a); x += vao; }
+        txt_desenhar_alpha(lp, x, yc - lp.h * 0.5f, a);
+      }
+    } }
+  // 2: notas em texto, na ordem e com as fontes de Ajustes > Notas no titulo.
+  if (yN >= 0.0f) {
+    const NotasSecao *nd = notasDados();
+    int pos;
+    x = NV_DETW2_X; yc = yN + NV_DETW2_M1_H * 0.5f;
+    for (pos = 0; pos < EX_NFONTES; pos++) {
+      int f = ajustes_nota_fonte(pos);
+      TxtLinha ln, lv;
+      char v[24];
+      if (f < 0 || nd->cru[f] <= 0 || !ajustes_nota_titulo(f)) continue;
+      nf_texto(f, nd->cru[f], !ajustes_idioma_ingles(), 0, v, sizeof v);
+      // CHIP: fundo cinza, nome e valor na COR DA MARCA da fonte (dono, 30/11).
+      { int cr, cg, cb;
+        GfxRect chip;
+        corMarcaPc(f, &cr, &cg, &cb);
+        ln = txt_linha(TXT_DET_META2, rotuloNotaPc(f), cr, cg, cb, 255);
+        lv = txt_linha(TXT_DET_META_FORTE, v, cr, cg, cb, 255);
+        chip = (GfxRect){ x, yc - 19.0f, 14.0f + ln.w + 10.0f + lv.w + 14.0f, 38.0f };
+        if (chip.x + chip.w > limite) break;
+        gfx_cor(chip, 0.5f, 0.20f, 0.205f, 0.22f, 0.88f * a);
+        txt_desenhar_alpha(ln, chip.x + 14.0f, yc - ln.h * 0.5f, a);
+        txt_desenhar_alpha(lv, chip.x + 14.0f + ln.w + 10.0f, yc - lv.h * 0.5f, a);
+        x = chip.x + chip.w + 14.0f; }
+    }
+    // A sua nota, so quando existe (o "—" de sem nota era ruido aqui).
+    { int n = ci ? reacao_nota(ci->imdb) : 0;
+      if (n) {
+        char v[24]; float ar, ag, ab;
+        TxtLinha ln, lv;
+        snprintf(v, sizeof v, "%d.%d", n / 2, n % 2 * 5); plrui_decimal(v);
+        ln = txt_linha(TXT_DET_META2, i18n("Sua nota"), 160, 160, 160, 255);
+        lv = txt_linha(TXT_DET_META_FORTE, v, 255, 255, 255, 255);
+        if (x + 30.0f + ln.w + 10.0f + lv.w <= limite) {
+          ajustes_acento(&ar, &ag, &ab);
+          gfx_icone((GfxRect){x, yc - 11, 22, 22}, "pl_star-f", ar, ag, ab, a);
+          x += 30.0f;
+          txt_desenhar_alpha(ln, x, yc - ln.h * 0.5f, a);
+          txt_desenhar_alpha(lv, x + ln.w + 10.0f, yc - lv.h * 0.5f, a);
+        }
+      } }
+  }
+  // 3: generos (sem o primeiro campo, que e o TIPO — ver catalogo.c).
+  { const char *g = generoDe(idx);
+    const char *p = g ? strstr(g, "\xc2\xb7") : NULL;
+    x = NV_DETW2_X; yc = yG + NV_DETW2_M1_H * 0.5f; algo = 0;
+    while (p) {
+      char termo[80]; size_t n;
+      const char *fim;
+      p += 2; while (*p == ' ') p++;
+      fim = strstr(p, "\xc2\xb7");
+      n = fim ? (size_t)(fim - p) : strlen(p);
+      while (n && p[n-1] == ' ') n--;
+      if (n && n < sizeof termo) {
+        TxtLinha lt;
+        memcpy(termo, p, n); termo[n] = 0;
+        lt = txt_linha(TXT_DET_META_GEN, termo, 179, 179, 179, 255);
+        if (x + (algo ? NV_DETW2_BULLET_SEP * 2 + NV_DETW2_PONTO_D : 0.0f) + lt.w > limite) break;
+        if (algo) {
+          desenhaPonto(x + NV_DETW2_BULLET_SEP, yc, 0.702f, a);
+          x += NV_DETW2_BULLET_SEP * 2 + NV_DETW2_PONTO_D;
+        }
+        txt_desenhar_alpha(lt, x, yc - lt.h * 0.5f, a);
+        x += lt.w; algo = 1;
+      }
+      p = fim;
+    } }
+}
 // Unknown language is not evidence of a mismatch. Keep a loaded logo clean;
 // only a confirmed foreign image needs a caption. Missing images keep text.
 static int mostrarNomeLogo(const CatItem *ci, const char *url, int loaded,
@@ -4773,22 +4958,7 @@ static void heroWeb(float a, float desloc) {
   // UMA LINHA DE META SO (dono, 12/10/2026): a de baixo (selo de
   // classificacao/status, pais, direcao) saiu e a duracao do filme subiu para
   // a linha dos generos. O bloco inteiro desce o que ela ocupava.
-  // Linha propria das notas (ver "SEGUNDA LINHA" no desenho): o bloco sobe o
-  // tamanho dela, deslizando, no quadro em que se descobre que nao cabem.
-  { static int idxNotas2 = -1;
-    static Uint32 tickNotas2;
-    Uint32 agoraN2 = SDL_GetTicks();
-    float dtN2 = tickNotas2 ? (float)(Uint32)(agoraN2 - tickNotas2) : 0.0f;
-    if (dtN2 > 100.0f) dtN2 = 100.0f;
-    tickNotas2 = agoraN2;
-    if (idxNotas2 != idx) { idxNotas2 = idx; notas2Vis = notas2Alvo = 0.0f; }
-    if (anim_politica_reduzida) notas2Vis = notas2Alvo;
-    else {
-      notas2Vis += (notas2Alvo - notas2Vis) * (1.0f - expf(-dtN2 / 140.0f));
-      if (fabsf(notas2Alvo - notas2Vis) < 0.01f) notas2Vis = notas2Alvo;
-    } }
-  float yMeta1 = ANC(NV_DETW2_BASE) - NV_DETW2_M1_H -
-                 notas2Vis * (NV_DETW2_M1_H + NV_DETW2_NOTAS2_GAP);
+  float yMeta1 = ANC(NV_DETW2_BASE) - NV_DETW2_M1_H;
   float ySin   = yMeta1 - NV_DETW2_GAP_SIN - hSin;
   AmigosTitulo amg;
   int temAmg = amigosDoTitulo(&amg);
@@ -4796,6 +4966,33 @@ static void heroWeb(float a, float desloc) {
   float hAmg = temAmg ? NV_DETW_AMIGOS_H + NV_DETW_AMIGOS_GAP : 0.0f;
   float hAcoesExtra = detalheRetrato() ? NV_DETW2_CIRC + NV_DETW2_BTN_GAP : 0;
   float yAcoes = ySin - NV_DETW2_GAP_ACOES - NV_DETW2_BTN_H - hAcoesExtra - hCaption - hAmg;
+  // ORDEM DO APP DE PC (LG C1 fork, 29/11, dono): de cima para baixo, logo,
+  // ano · temporadas · duracao · [classificacao], as notas, os generos, a
+  // sinopse com "Ler sinopse", e por ultimo os BOTOES. Continua ancorado na
+  // base (NV_DETW2_BASE), com os botoes embaixo; so retrato e carrossel ficam
+  // na ordem de antes.
+  float yNotasPc = 0.0f, yGenPc = 0.0f, yMaisPc = 0.0f;
+  int temNotasPc = 0;
+  sinCortadaPc = 0;
+  if (heroOrdemPc()) {
+    const NotasSecao *nd = notasDados();
+    int pos;
+    for (pos = 0; pos < EX_NFONTES; pos++) {
+      int f = ajustes_nota_fonte(pos);
+      if (f >= 0 && nd->cru[f] > 0 && ajustes_nota_titulo(f)) { temNotasPc = 1; break; }
+    }
+    if (sin && hSin > 0.0f) {
+      float hTudo = sinopse_bloco_corta(TXT_DET_SIN, sin, 255, 255, 255, -1.0f, 0.0f,
+                                        larguraTextoHero(), NV_DETW2_LD_SIN, 0.0f, 40);
+      sinCortadaPc = hTudo > hSin + 1.0f;
+    }
+    yAcoes = ANC(NV_DETW2_BASE) - NV_DETW2_BTN_H - hCaption - hAmg;
+    yMaisPc = yAcoes - NV_DETW2_GAP_ACOES - (sinCortadaPc ? PC_MAIS_H : 0.0f);
+    ySin = yMaisPc - hSin;
+    yGenPc = ySin - NV_DETW2_GAP_SIN * 0.6f - NV_DETW2_M1_H;
+    yNotasPc = temNotasPc ? yGenPc - PC_LINHA_GAP - NV_DETW2_M1_H : yGenPc;
+    yMeta1 = yNotasPc - PC_LINHA_GAP - NV_DETW2_M1_H;
+  }
   // BLOCO DE LINHAS DE ESTADO, empilhado de baixo para cima logo acima dos
   // botoes. Sao duas, e a ordem tem razao: a retomada explica o BOTAO e fica
   // colada nele; a agenda ("Próximo episódio T2E5 · em 3 dias") explica o
@@ -4810,7 +5007,9 @@ static void heroWeb(float a, float desloc) {
       agenda_frase(ciAg->imdb, agLinha, sizeof agLinha);
     else if (ciAg && !strcmp(ciAg->tipo, "movie") && temLembrar())
       snprintf(agLinha, sizeof agLinha, "%s", rotuloLembrar()); }
-  float yEstado = yAcoes - NV_DETW_GAP_RETOM;
+  // Na ordem de PC a agenda fica ACIMA da linha de meta (os botoes fecham o
+  // bloco embaixo).
+  float yEstado = (heroOrdemPc() ? yMeta1 : yAcoes) - NV_DETW_GAP_RETOM;
   float yRetom = yEstado, yAgenda = yEstado;
   if (temRetom > 0.0f) { yEstado -= NV_DETW_RETOM_H; yRetom = yEstado; }
   if (agLinha[0]) { yEstado -= carro ? 46.0f : NV_DETW_RETOM_H; yAgenda = yEstado; }
@@ -4820,6 +5019,7 @@ static void heroWeb(float a, float desloc) {
   float sobe = (1.0f - a) * 26.0f + desloc;
   yMeta1 += sobe; ySin += sobe;
   yRetom += sobe; yAgenda += sobe; yAcoes += sobe; yEstado += sobe;
+  yNotasPc += sobe; yGenPc += sobe; yMaisPc += sobe;
 
   // --- logo -----------------------------------------------------------------
   // O logo e desenhado com 261 de largura mas a arte de origem costuma vir bem
@@ -4833,7 +5033,8 @@ static void heroWeb(float a, float desloc) {
   // pedindo a largura real, aparece na hora e troca pela nitida em seguida.
   titulo_tempo_logo(&detalheTempo, "detalhe", arqLogo, texLogo, 0);
   if (a > 0.05f) titulo_tempo_info(&detalheTempo, "detalhe", ci, 0);
-  float baseLogo = ((temRetom > 0.0f || agLinha[0]) ? yEstado : yAcoes)
+  float baseLogo = ((temRetom > 0.0f || agLinha[0]) ? yEstado
+                    : heroOrdemPc() ? yMeta1 : yAcoes)
                    - NV_DETW_LOGO_GAP;
   float espacoLogo = baseLogo - 110.0f - (!nomeAbaixo ? hNome : 0);
   if (espacoLogo < 0) espacoLogo = 0;
@@ -4900,6 +5101,9 @@ static void heroWeb(float a, float desloc) {
               larguraLogoHero(), 34, a, 0);
   }
 
+  // Com "Ler sinopse" em foco nenhum botao aparece focado (restaurado abaixo).
+  int nivelBotoes = nivel;
+  if (focoSinopse && nivel == 0) nivel = 1;
   // --- botoes ---------------------------------------------------------------
   // Em FLUXO, com 24px entre vizinhos — nao os 63 que vinham do web. MEDIDO no
   // aparelho: pilula 96..417, circulos com centro em 488,5 e 608,5 (passo 120,
@@ -5080,6 +5284,7 @@ static void heroWeb(float a, float desloc) {
     }
   }
 
+  nivel = nivelBotoes;
   // --- ILHA DE AMIGOS, logo abaixo dos botoes ----------------------------------
   if (temAmg) {
     static const float ANEL[3] = { 0.075f, 0.08f, 0.095f };
@@ -5188,6 +5393,36 @@ static void heroWeb(float a, float desloc) {
                        NV_DETW2_SIN_LINHAS);
     else if (esqSin) esqueletoSinopse(NV_DETW2_X, ySin, a * f); }
 
+  // "Ler sinopse ▾" logo abaixo da sinopse cortada (o "Show More" do PC). E
+  // focavel: Cima a partir dos botoes chega nele, OK abre a sinopse inteira.
+  if (heroOrdemPc() && sinCortadaPc) {
+    int foc = nivel == 0 && focoSinopse;
+    int c = foc ? 255 : 170;
+    TxtLinha l = txt_linha(TXT_DET_META2, i18n("Ler sinopse"), c, c, c, 255);
+    TxtLinha s = txt_linha(TXT_DET_META2, "\xe2\x96\xbe", c, c, c, 255);   // ▾
+    float ty = yMaisPc + (PC_MAIS_H - (float)l.h) * 0.5f;
+    if (foc) {
+      GfxRect r = { NV_DETW2_X - 14.0f, yMaisPc - 2.0f, (float)(l.w + s.w) + 10.0f + 28.0f, PC_MAIS_H + 4.0f };
+      gfx_cor(r, 0.5f, 1, 1, 1, 0.14f * a);
+      gfx_anel(r, 0.5f, 2.0f, 1, 1, 1, 0.9f * a);
+    }
+    txt_desenhar_alpha(l, NV_DETW2_X, ty, a);
+    txt_desenhar_alpha(s, NV_DETW2_X + (float)l.w + 10.0f, ty, a);
+    if (a > 0.3f) ponteiro_alvo(NV_DETW2_X, yMaisPc, (float)(l.w + s.w) + 10.0f, PC_MAIS_H,
+                                ponteiroDetalhe, NULL, -1, DET_PTR_SINOPSE);
+  } else if (!sinCortadaPc) focoSinopse = 0;
+
+  if (heroOrdemPc()) {
+    const float aHero = a;
+    if (!(chegando && !ano[0] && !generoDe(idx)))
+      heroMetaPc(aHero, ano, dur, yMeta1, temNotasPc ? yNotasPc : -1.0f, yGenPc);
+    else {
+      esqueletoTexto(NV_DETW2_X, yMeta1 + 4.0f, 300.0f, 22.0f, aHero);
+      esqueletoTexto(NV_DETW2_X, yGenPc + 4.0f, 380.0f, 22.0f, aHero);
+    }
+    return;
+  }
+
   // --- meta linha 1: generos • generos  ·  ano  ·  [IMDb] nota ---------------
   //
   // Uma linha so, na ordem do aparelho. O selo do IMDb entra AQUI, no fim dos
@@ -5271,53 +5506,17 @@ static void heroWeb(float a, float desloc) {
       txt_desenhar_alpha(ld, x, yc - ld.h * 0.5f, a);
       x += ld.w; algo = 1;
     }
-    // ✓ ASSISTIDO na linha de meta (dono, 29/11: o icone do botao passava
-    // despercebido). O mesmo historico do selo do cartaz e do menu.
-    { const CatItem *cv = cat_item(idx);
-      if (cv && (!strcmp(cv->tipo, "movie") || !strcmp(cv->tipo, "series")) && cat_visto(cv)) {
-        char vt[48];
-        snprintf(vt, sizeof vt, "\xe2\x9c\x93 %s", i18n("Assistido"));
-        if (algo) { desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a);
-                    x += NV_DETW2_SEP * 2 + NV_DETW2_PONTO_D; }
-        x += badge_desenhar(x, yc - BADGE_H * 0.5f, vt, BADGE_REALCE, a);
-        algo = 1;
-      }
-    }
     // NOTAS DA LINHA: as fontes que a pessoa escolheu em Ajustes > Notas no
     // titulo, cada uma com a marca e a escala do proprio site (IMDb 7,8;
     // Rotten Tomatoes 87%; Metacritic num quadrado colorido). De fabrica sao as
     // mesmas de sempre: IMDb, Rotten Tomatoes, Trakt. Quando a linha nao cabe
     // saem primeiro as menos importantes (notasfontes.c) — nunca estoura.
-    //
-    // SEGUNDA LINHA quando nao cabem todas: se alguma fonte escolhida ficaria
-    // de fora na sobra da linha de meta, TODAS as notas descem para uma linha
-    // propria logo abaixo (o bloco de cima sobe para dar o lugar — ver
-    // notas2Vis no layout) e, se nem ali cabem, a linha inteira encolhe ate
-    // caber, em vez de perder fonte.
-    { NotasPlano plano, todas;
+    { NotasPlano plano;
       float pontoW = NV_DETW2_SEP * 2 + NV_DETW2_PONTO_D;
-      const NotasSecao *nd = notasDados();
-      notasui_planejar(&plano, nd->cru,
+      notasui_planejar(&plano, notasDados()->cru,
                        NV_DETW2_X + larguraTextoHero() - x - 205,
                        algo ? pontoW : 0.0f, NULL);
-      notasui_planejar(&todas, nd->cru, 1e6f, 0.0f, NULL);
-      notas2Alvo = todas.n > plano.n ? 1.0f : 0.0f;
-      if (notas2Alvo > 0.0f) {
-        // Um pouco menores que a linha de meta (dono, 29/11: "cabem todas").
-        float w = notasui_plano_largura(&todas, 24.0f), disp = larguraTextoHero();
-        float s = 0.82f;
-        if (w > 0.0f && w * s > disp) s = disp / w;
-        float yc2 = yMeta1 + NV_DETW2_M1_H + NV_DETW2_NOTAS2_GAP + NV_DETW2_M1_H * 0.5f;
-        if (s < 0.45f) s = 0.45f;
-        if (s < 1.0f && !gfx_transformado()) {
-          gfx_transformar(NV_DETW2_X, yc2, s, 0, 0);
-          notasui_desenhar_linha(&todas, NV_DETW2_X, yc2, a * notas2Vis);
-          gfx_sem_transformar();
-        } else {
-          if (s < 1.0f) notasui_planejar(&todas, nd->cru, disp, 0.0f, NULL);
-          notasui_desenhar_linha(&todas, NV_DETW2_X, yc2, a * notas2Vis);
-        }
-      } else if (plano.n > 0) {
+      if (plano.n > 0) {
         if (algo) { desenhaPonto(x + NV_DETW2_SEP, yc, 0.502f, a);
                     x += pontoW; }
         x = notasui_desenhar_linha(&plano, x, yc, a);
@@ -7364,6 +7563,8 @@ static float desenhaFrases(float x, float y, float a) {
 static void ponteiroDetalhe(int r, int c) {
   if (corpoSobArte()) return;
   if (r < 0 && c == DET_PTR_AMIGOS) { nivel = 0; focoAmigos = 1; return; }
+  if (r < 0 && c == DET_PTR_SINOPSE) { nivel = 0; focoAmigos = 0; focoSinopse = 1; return; }
+  focoSinopse = 0;
   if (r < 0) {
     focoAmigos = 0;
     if (c < 0 || c >= nBotoes()) return;
