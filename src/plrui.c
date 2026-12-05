@@ -18,9 +18,19 @@ void plrui_material(GfxRect r, float raioPx, int modal, float a) {
   plrui_material_s(r, raioPx, modal, a, 0);
 }
 
+int plrui_video_atras = 0;
+
 void plrui_material_s(GfxRect r, float raioPx, int modal, float a, int semSombra) {
   float raio = raioDe(r, raioPx);
   if (r.w <= 0.0f || r.h <= 0.0f || a <= 0.002f) return;
+  // Video vivo atras: o tom translucido de plrui_material_video, com vidro ou
+  // sem (o vidro nao tem o que amostrar sobre o plano de video).
+  if (plrui_video_atras) {
+    (void)modal;
+    gfx_cor(r, raio, 0.082f, 0.086f, 0.102f, 0.55f * a);
+    gfx_anel(r, raio, 1.0f, 1.0f, 1.0f, 1.0f, 0.12f * a);
+    return;
+  }
   if (ajustes_vidro()) {
     // box-shadow 0 14 40 rgba(0,0,0,.36): caida, nunca halo.
     if (!semSombra) gfx_rect((GfxRect){ r.x - 20.0f, r.y - 6.0f, r.w + 40.0f, r.h + 40.0f }, 0, GFX_SOMBRA,
@@ -38,7 +48,7 @@ void plrui_material_s(GfxRect r, float raioPx, int modal, float a, int semSombra
 // glass samples it; glass off keeps the solid #15161A of plrui_material.
 void plrui_cartao(GfxRect r, float raioPx, float a) {
   float raio = raioDe(r, raioPx);
-  if (!ajustes_vidro()) { plrui_material(r, raioPx, 1, a); return; }
+  if (!ajustes_vidro() || plrui_video_atras) { plrui_material(r, raioPx, 1, a); return; }
   if (r.w <= 0.0f || r.h <= 0.0f || a <= 0.002f) return;
   gfx_rect((GfxRect){ r.x - 20.0f, r.y - 6.0f, r.w + 40.0f, r.h + 40.0f }, 0, GFX_SOMBRA,
            1.0f, 0, 0, 0.5f, 0, 0, 0, 0.36f * a);

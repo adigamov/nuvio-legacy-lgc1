@@ -423,6 +423,9 @@ int  video_registro_negado(void) { return 0; }
 int video_luna(const char *uri, const char *carga, void (*cb)(const char *, void *), void *ctx) {
   (void)uri; (void)carga; (void)cb; (void)ctx; return 0;
 }
+int video_luna_app(const char *uri, const char *carga, void (*cb)(const char *, void *), void *ctx) {
+  (void)uri; (void)carga; (void)cb; (void)ctx; return 0;
+}
 int  video_tocar(const char *u) { snprintf(urlAtual, sizeof urlAtual, "%s", u ? u : ""); return SIM.aceita; }
 void video_bombear(void) {}
 void video_parar(void) {}
@@ -1803,42 +1806,148 @@ static void ack_publicar(void) {
   __atomic_store_n(&ackEstado, e, __ATOMIC_RELEASE);
   pthread_mutex_unlock(&mutex);
 }
-static int aoPedidoScreensaver(LSHandle *h, LSMessage *m, void *u) {
-  const char *p = lsPayload(m);
+// HANDLE DO APP (libhelpers). Porte do upstream 17f5221 (PR #853, 25/11/2026).
+// O `bus` deste arquivo e com.webos.media.client.* e o hub so o deixa falar com
+// o uMS: na LG legacy (29/11) o registerScreenSaverRequest por ele respondeu
+// "Not permitted to send to com.webos.service.tvpower." e o screensaver da TV
+// entrou duas vezes no meio do filme. O libhelpers da LG (o mesmo que a SDL
+// usa no arranque, "[HLunaServiceBridge]") tem handles com o ID do app; pelo
+// publico (pub=1) o registro responde subscribed:true, o pedido chega e o
+// ack:false segura o screensaver. Layout do contexto: o do SDL-webOS/Kodi.
+typedef struct NvHCtx {
+  int (*cb)(void *sh, void *msg, struct NvHCtx *ctx);
+  void *u;
+  void *reservado;
+  int multiple;
+  int pub;
+  unsigned long token;
+} NvHCtx;
+typedef struct { void (*cb)(const char *, void *); void *ctx; } NvAppPedido;
+static int (*hCall)(const char *, const char *, NvHCtx *);
+static const char *(*hMsg)(void *);
+static int helperPronto(void) {
+  static int tentou;   // so o fio principal chega aqui
+  if (!tentou) {
+    void *L = dlopen("libhelpers.so.2", RTLD_NOW);
+    tentou = 1;
+    if (L) {
+      *(void **)(&hCall) = dlsym(L, "HLunaServiceCall");
+      *(void **)(&hMsg) = dlsym(L, "HLunaServiceMessage");
+    }
+    if (!hCall || !hMsg) {
+      hCall = NULL;
+      printf("[video] libhelpers indisponivel: luna pelo handle do app desligada\n");
+      fflush(stdout);
+    }
+  }
+  return hCall != NULL;
+}
+static int appResposta(void *sh, void *msg, NvHCtx *c) {
+  NvAppPedido *p = c->u;
+  (void)sh;
+  if (p && p->cb) p->cb(hMsg(msg), p->ctx);
+  return 1;
+}
+static int lunaApp(const char *uri, const char *carga,
+                   void (*cb)(const char *, void *), void *ctx, int multiple) {
+  NvHCtx *c;
+  NvAppPedido *p;
+  int r;
+  if (!helperPronto()) return 0;
+  c = calloc(1, sizeof *c);
+  p = calloc(1, sizeof *p);
+  if (!c || !p) { free(c); free(p); return 0; }
+  p->cb = cb; p->ctx = ctx;
+  c->cb = appResposta; c->u = p; c->pub = 1; c->multiple = multiple;
+  r = hCall(uri, carga, c);
+  if (r != 0) {
+    printf("[video] luna (app) %s falhou: %d\n", uri, r);
+    fflush(stdout);
+    free(c); free(p);
+    return 0;
+  }
+  // Contexto vivo de proposito: o libhelpers guarda o ponteiro ate a resposta
+  // (e para sempre na assinatura). Chamadas raras; o vazamento e de bytes.
+  return 1;
+}
+int video_luna_app(const char *uri, const char *carga, void (*cb)(const char *, void *), void *ctx) {
+  return lunaApp(uri, carga, cb, ctx, 0);
+}
+
+static void pedidoScreensaver(const char *p, int peloApp) {
   char estado[24], ts[64], b[192];
-  int e, segurar;
-  (void)h; (void)u;
-  if (__atomic_load_n(&encerrando, __ATOMIC_ACQUIRE) || !ligado || !bus || !p ||
-      !js_texto_raiz(p, "state", estado, sizeof estado) || strcmp(estado, "Active")) return 1;
+  int e, segurar, temEstado;
+  if (__atomic_load_n(&encerrando, __ATOMIC_ACQUIRE) || !ligado || (!peloApp && !bus) || !p) return;
+  // O PEDIDO: {"state":"Active","timestamp":...} no webOS 5+; o webOS 4.x manda
+  // so {"timestamp":...} sem "state" (stremio-origin/webos#90, C9 webOS 4.5).
+  // Sem timestamp, ou com um state que nao e Active, nao e pedido: vai ao log
+  // (a 1a resposta diz se a assinatura foi aceita).
+  temEstado = js_texto_raiz(p, "state", estado, sizeof estado);
+  if ((temEstado && strcmp(estado, "Active")) ||
+      !js_bruto(p, NULL, "timestamp", ts, sizeof ts)) {
+    static int vistos;
+    if (vistos++ < 20) {
+      printf("[video] screensaver msg (%s): %.300s\n", peloApp ? "app" : "player", p);
+      fflush(stdout);
+    }
+    return;
+  }
   // Preserva o token recebido, inclusive quando string, sem arredondar numeros
   // grandes ou responder com timestamp truncado.
-  if (!js_bruto(p, NULL, "timestamp", ts, sizeof ts)) return 1;
   if (ts[0] != '"') {
     char *fim;
-    if (!isdigit((unsigned char)ts[0]) && ts[0] != '-') return 1;
+    if (!isdigit((unsigned char)ts[0]) && ts[0] != '-') return;
     strtod(ts, &fim);
-    if (*fim) return 1;
+    if (*fim) return;
   }
   e = __atomic_load_n(&ackEstado, __ATOMIC_ACQUIRE);
   segurar = (e & ACK_SEGURAR) ? 1 : (e & ACK_DESCANSO) ? 2 : 0;
   snprintf(b, sizeof b, "{\"clientName\":\"" NV_APP_ID "\",\"ack\":%s,\"timestamp\":%s}",
            segurar ? "false" : "true", ts);
-  printf("[video] screensaver pedido: %s timestamp=%s midia=%d tocando=%d pausa=%d fim=%d erro=%d\n",
+  printf("[video] screensaver pedido (%s): %s timestamp=%s midia=%d tocando=%d pausa=%d fim=%d erro=%d\n",
+         peloApp ? "app" : "player",
          segurar == 2 ? "seguro (tela de descanso do Nuvio)"
                       : segurar ? "seguro (filme tocando)" : "liberado",
          ts, !!(e & ACK_MIDIA), !!(e & ACK_TOCANDO), !!(e & ACK_PAUSA),
          !!(e & ACK_FIM), !!(e & ACK_ERRO));
   fflush(stdout);
-  lsChamar("luna://com.webos.service.tvpower/power/responseScreenSaverRequest",
-           b, NULL, NULL, "responseScreenSaverRequest");
+  // A resposta sai pela MESMA conexao que registrou (o tvpower exige).
+  if (peloApp)
+    lunaApp("luna://com.webos.service.tvpower/power/responseScreenSaverRequest",
+            b, NULL, NULL, 0);
+  else
+    lsChamar("luna://com.webos.service.tvpower/power/responseScreenSaverRequest",
+             b, NULL, NULL, "responseScreenSaverRequest");
+}
+static int aoPedidoScreensaver(LSHandle *h, LSMessage *m, void *u) {
+  (void)h; (void)u;
+  pedidoScreensaver(lsPayload(m), 0);
   return 1;
 }
+static void aoPedidoScreensaverApp(const char *p, void *u) {
+  (void)u;
+  if (p && strstr(p, "\"subscribed\"")) {
+    printf("[video] screensaver: registro pelo handle do app -> %.160s\n", p);
+    fflush(stdout);
+  }
+  pedidoScreensaver(p, 1);
+}
 static void protegerScreensaver(void) {
-  if (protetorLigado || !ligado || !bus) return;
+  if (protetorLigado || !ligado) return;
   esmaecer_protetor_publicador(ack_publicar);
+  if (lunaApp("luna://com.webos.service.tvpower/power/registerScreenSaverRequest",
+              "{\"subscribe\":true,\"clientName\":\"" NV_APP_ID "\"}",
+              aoPedidoScreensaverApp, NULL, 1)) {
+    protetorLigado = 1;
+    printf("[video] screensaver: registro enviado pelo handle do app\n"); fflush(stdout);
+    return;
+  }
+  if (!bus) return;
   protetorLigado = lsChamar("luna://com.webos.service.tvpower/power/registerScreenSaverRequest",
            "{\"subscribe\":true,\"clientName\":\"" NV_APP_ID "\"}",
            aoPedidoScreensaver, NULL, "registerScreenSaverRequest");
+  printf("[video] screensaver: registro pelo handle do player %s\n",
+         protetorLigado ? "enviado" : "falhou"); fflush(stdout);
 }
 
 // O ACB EXIGE um callback de verdade. Passar NULL nao e ignorado: no primeiro

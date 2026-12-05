@@ -2238,7 +2238,8 @@ static void ilha_desenharCorpo_(Uint32 agora) {
     if (modalT > 0.0f || corpoT > 0.0f) {
       float k = modalT > corpoT ? modalT : corpoT;
       if (k > 1.0f) k = 1.0f;
-      gfx_cor((GfxRect){ 0, 0, NV_TELA_W, NV_TELA_H }, 0.0f, 0, 0, 0, (ajustes_vidro() ? 0.40f : 0.42f) * k * A);
+      gfx_cor((GfxRect){ 0, 0, NV_TELA_W, NV_TELA_H }, 0.0f, 0, 0, 0,
+              (plrui_video_atras ? 0.12f : ajustes_vidro() ? 0.40f : 0.42f) * k * A);
     }
     // Sombra caida, curta: separa a pilula de arte clara sem virar halo. No
     // modal ela cresce junto (e o tamanho dele + folga, nunca a tela).
@@ -2250,6 +2251,8 @@ static void ilha_desenharCorpo_(Uint32 agora) {
     // At rest (no modal, no body) the island is the A27 top chrome: the same
     // material and tint as the bar and the avatar chip (gfx_chrome).
     if (repouso) gfx_chrome(R, raio, A);
+    // Filme atras: a ilha crescida (fontes, avisos) fica translucida (plrui.h).
+    else if (plrui_video_atras) plrui_material_s(R, raio * R.h, 0, A, 1);
     else if (ajustes_vidro()) gfx_vidro_material(R, raio, fundo, A);
     else {
       // MATERIAL SOLIDO: a pilula em repouso tem de LER como pilula em paginas

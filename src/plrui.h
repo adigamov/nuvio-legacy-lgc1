@@ -19,6 +19,10 @@
 void plrui_material(GfxRect r, float raioPx, int modal, float a);
 // Same material; semSombra = 1 drops the drop shadow (Sources sheet).
 void plrui_material_s(GfxRect r, float raioPx, int modal, float a, int semSombra);
+// 1 = video vivo atras (player com video, main.c poe a cada quadro): toda
+// ilha/folha/painel deste material fica TRANSLUCIDA, como plrui_material_video
+// (dono, 04/12: as folhas de audio, legenda e fontes tapavam o filme).
+extern int plrui_video_atras;
 // The title-page card material (shared glass, GFX_VIDRO_DENS): what the
 // "..." more menu draws, so it matches cast / trailers / comments cards.
 void plrui_cartao(GfxRect r, float raioPx, float a);

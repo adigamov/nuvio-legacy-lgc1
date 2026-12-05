@@ -3679,6 +3679,13 @@ static const struct { const char *emoji, *icone; } EMOJI_ICONE[] = {
   { "\xF0\x9F\x93\xA6", "aj_package" },      // 📦
   { "\xF0\x9F\x8F\xB7", "aj_tag" },          // 🏷
   { "\xE2\x8F\xB1",     "aj_clock" },       // ⏱
+  // O formatador do AIOStreams separa audio de legenda com 💬 ("🔊 JPN 💬 ENG"):
+  // sem ele a TV juntava tudo depois do 🔊 e as legendas liam como audio (30/11).
+  { "\xF0\x9F\x92\xAC", "aj_message-square" }, // 💬 legendas (o balao, como no PC)
+  { "\xF0\x9F\x93\xBC", "aj_monitor-play" }, // 📼 codec de video
+  { "\xF0\x9F\x8E\xB5", "aj_music" },        // 🎵 codec de audio
+  { "\xF0\x9F\x8E\xA7", "aj_audio-lines" },  // 🎧 canais
+  { "\xE2\x9C\x8F",     "aj_pencil" },       // ✏ nome do arquivo
 };
 #define ADDON_PECAS 6
 typedef struct { int n; const char *ic[ADDON_PECAS]; char tx[ADDON_PECAS][96]; } LinhaAddon;
@@ -5739,9 +5746,11 @@ static void stream_folha_desenharCorpo_(Uint32 agora) {
   // NV_FOLHA_MARGEM das tres bordas, raio NV_FOLHA_RAIO, sombra curta e uma
   // luz larga no canto de cima — o mesmo material da ilha do relogio. O ajuste
   // de vidro escolhe o miolo: translucido (gfx_vidro_folha) ou solido.
-  { const int vid = ajustes_vidro();
+  { const int vid = ajustes_vidro() && !plrui_video_atras;
     GfxRect corpo={x,FOLHA_MARGEM,FOLHA_W,NV_TELA_H-2*FOLHA_MARGEM};
-    gfx_cor((GfxRect){0,0,NV_TELA_W,NV_TELA_H},0,0,0,0,(vid?.30f:.42f)*anim);
+    // Sobre o filme o escurecimento da tela inteira fica leve: a folha ja e
+    // translucida, e o filme continua visivel atras (dono, 04/12).
+    gfx_cor((GfxRect){0,0,NV_TELA_W,NV_TELA_H},0,0,0,0,(plrui_video_atras?.12f:vid?.30f:.42f)*anim);
     if (vid) gfx_vidro_folha(corpo,FOLHA_RAIO_IL/corpo.h,anim);
     else plrui_material_s(corpo,FOLHA_RAIO_IL,0,anim,1); }
   corpoFolha(x, FOLHA_W, anim, agora, 0);
